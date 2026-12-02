@@ -1,0 +1,222 @@
+// 고양이 한 마리: 유전자 + 나이 → 스킨드 메시, 골격, 눈, 수염.
+
+import * as THREE from 'three';
+import { buildAnatomy } from './anatomy';
+import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh } from './buildMesh';
+import { applyCoat, createCoatMaterial, type CoatMaterial } from './coatMaterial';
+import { defaultGenome, mulberry32, type Genome } from './genome';
+import { BONE_DEFS, computeJoints, computeProportions, headLayout, type HeadLayout, type Proportions, type V3 } from './rig';
+
+// 무늬 좌표의 기준이 되는 표준 체형(기본 유전자의 성체)
+const CANON_P = computeProportions(defaultGenome(), 1);
+const CANON_JOINTS = computeJoints(CANON_P);
+const CANON_HEAD_C = headLayout(CANON_P, CANON_JOINTS.head).C;
+
+const EYE_FRAG = /* glsl */ `
+uniform vec3 uIris; uniform vec3 uIrisInner; uniform float uDilate;
+varying vec3 vEyePos;
+vec3 eyeColor(){
+  vec3 n = normalize(vEyePos);
+  float r = n.z > 0.0 ? length(n.xy) : 2.0;
+  float irisR = 0.9;
+  float rr = r / irisR;
+  vec2 pp = n.xy / (vec2(mix(0.07, 0.6, uDilate), 0.64) * irisR);
+  float pupil = 1.0 - smoothstep(0.9, 1.06, length(pp));
+  float ang = atan(n.y, n.x);
+  float streak = 0.5 + 0.5*sin(ang*46.0 + sin(ang*9.0)*2.0);
+  vec3 iris = mix(uIrisInner, uIris, smoothstep(0.1, 0.75, rr));
+  iris *= 0.78 + 0.3*streak*smoothstep(0.1, 0.5, rr);
+  iris *= 1.0 - 0.7*smoothstep(0.8, 1.0, rr);
+  vec3 col = mix(iris, vec3(0.62, 0.58, 0.54), smoothstep(0.98, 1.03, rr));
+  return mix(col, vec3(0.004), pupil);
+}`;
+
+export class Cat {
+  readonly group = new THREE.Group();
+  readonly material: CoatMaterial = createCoatMaterial();
+  genome: Genome;
+  age: number;
+  mesh: THREE.SkinnedMesh | null = null;
+  bones: Record<string, THREE.Bone> = {};
+  rest: Record<string, THREE.Vector3> = {};
+  proportions!: Proportions;
+  coatName = '';
+  stats = { vertices: 0, triangles: 0, bones: BONE_DEFS.length, ms: 0 };
+  pupil = 0.35;
+  private eyeMats: THREE.MeshPhysicalMaterial[] = [];
+  private eyeUniforms: { uIris: THREE.IUniform; uIrisInner: THREE.IUniform; uDilate: THREE.IUniform }[] = [];
+  private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.8 });
+
+  constructor(genome: Genome, age = 1) {
+    this.genome = genome;
+    this.age = age;
+    for (const sideName of ['L', 'R']) {
+      const uniforms = {
+        uIris: { value: new THREE.Color() },
+        uIrisInner: { value: new THREE.Color() },
+        uDilate: { value: 0.35 },
+      };
+      const m = new THREE.MeshPhysicalMaterial({ roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
+      m.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, uniforms);
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying vec3 vEyePos;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\n vEyePos = position;');
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', `#include <common>\n${EYE_FRAG}`)
+          .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = eyeColor();');
+      };
+      m.customProgramCacheKey = () => 'cat-eye-' + sideName;
+      this.eyeMats.push(m);
+      this.eyeUniforms.push(uniforms);
+    }
+    this.rebuild();
+  }
+
+  /** 메시·골격을 다시 만든다. preview=true 면 낮은 해상도로 빠르게. */
+  rebuild(preview = false) {
+    const P = (this.proportions = computeProportions(this.genome, this.age));
+    const J = computeJoints(P);
+    const anat = buildAnatomy(P, J);
+    const data = buildCatMesh(anat, P, J, CANON_JOINTS, preview ? QUALITY_PREVIEW : QUALITY_FULL);
+
+    this.disposeMesh();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+    geo.setAttribute('skinIndex', new THREE.BufferAttribute(data.skinIndex, 4));
+    geo.setAttribute('skinWeight', new THREE.BufferAttribute(data.skinWeight, 4));
+    geo.setAttribute('aCanon', new THREE.BufferAttribute(data.canon, 3));
+    geo.setAttribute('aPartA', new THREE.BufferAttribute(data.partA, 4));
+    geo.setAttribute('aPartB', new THREE.BufferAttribute(data.partB, 4));
+    geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geo.computeBoundingSphere();
+    geo.computeBoundingBox();
+
+    // 골격: 모든 본은 rest 에서 회전이 없는(월드 축 정렬) 상태
+    const s = P.scale;
+    this.bones = {};
+    this.rest = {};
+    const list: THREE.Bone[] = [];
+    for (const [name, parent] of BONE_DEFS) {
+      const bone = new THREE.Bone();
+      bone.name = name;
+      const j = J[name], pj: V3 = parent ? J[parent] : [0, 0, 0];
+      bone.position.set((j[0] - pj[0]) * s, (j[1] - pj[1]) * s, (j[2] - pj[2]) * s);
+      this.rest[name] = bone.position.clone();
+      if (parent) this.bones[parent].add(bone);
+      this.bones[name] = bone;
+      list.push(bone);
+    }
+    const mesh = new THREE.SkinnedMesh(geo, this.material);
+    mesh.name = 'Cat';
+    mesh.add(this.bones.root);
+    mesh.bind(new THREE.Skeleton(list));
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    this.mesh = mesh;
+    this.group.add(mesh);
+
+    this.buildEyes(anat.head, s);
+    this.buildWhiskers(anat.head, J.head, s);
+    this.updateCoat();
+    this.stats.vertices = data.positions.length / 3;
+    this.stats.triangles = data.indices.length / 3;
+    this.stats.ms = Math.round(data.buildMs);
+  }
+
+  /** 색/무늬만 갱신 (메시 재생성 없음) */
+  updateCoat() {
+    this.coatName = applyCoat(this.material, this.genome, this.age, CANON_HEAD_C);
+    const kitten = new THREE.Color('#6f93bd'); // 새끼 고양이의 푸른 눈
+    const t = THREE.MathUtils.smoothstep(this.age, 0.08, 0.38);
+    [this.genome.eyeColorL, this.genome.eyeColorR].forEach((hex, i) => {
+      const c = kitten.clone().lerp(new THREE.Color(hex), t);
+      (this.eyeUniforms[i].uIris.value as THREE.Color).copy(c);
+      (this.eyeUniforms[i].uIrisInner.value as THREE.Color).copy(c).offsetHSL(0.04, 0.05, 0.14);
+      this.eyeUniforms[i].uDilate.value = this.pupil;
+    });
+  }
+
+  setPupil(v: number) {
+    this.pupil = v;
+    for (const u of this.eyeUniforms) u.uDilate.value = v;
+  }
+
+  resetPose() {
+    for (const name in this.bones) {
+      const b = this.bones[name];
+      b.position.copy(this.rest[name]);
+      b.quaternion.identity();
+      b.scale.set(1, 1, 1);
+    }
+  }
+
+  private buildEyes(L: HeadLayout, s: number) {
+    const geo = new THREE.SphereGeometry(L.eyeR * L.hs * s, 28, 20);
+    ['eye.L', 'eye.R'].forEach((name, i) => {
+      const eye = new THREE.Mesh(geo, this.eyeMats[i]);
+      eye.name = name + '.mesh';
+      eye.rotation.y = (i === 0 ? 1 : -1) * 0.3;
+      this.bones[name].add(eye);
+    });
+  }
+
+  private buildWhiskers(L: HeadLayout, head: V3, s: number) {
+    const rnd = mulberry32(this.genome.seed * 31 + 7);
+    const pts: number[] = [];
+    const hs = L.hs;
+    const local = (x: number, y: number, z: number): V3 => [x * hs * s, (L.C[1] - head[1] + y * hs) * s, (L.C[2] - head[2] + z * hs) * s];
+    const strand = (from: V3, dir: V3, len: number, droop: number) => {
+      const SEG = 6;
+      let prev = from;
+      for (let i = 1; i <= SEG; i++) {
+        const t = i / SEG;
+        const p: V3 = [from[0] + dir[0] * len * t, from[1] + dir[1] * len * t - droop * len * t * t, from[2] + dir[2] * len * t - 0.25 * len * t * t];
+        pts.push(...prev, ...p);
+        prev = p;
+      }
+    };
+    for (const sgn of [1, -1]) {
+      for (let row = 0; row < 3; row++) {
+        for (let i = 0; i < 4; i++) {
+          const from = local(sgn * (0.012 + i * 0.0022), -0.0175 - row * 0.0035, 0.052 + L.ml - i * 0.0028);
+          const yaw = 0.95 + i * 0.1 + rnd() * 0.12;
+          const pitch = 0.22 - row * 0.2 + (rnd() - 0.5) * 0.1;
+          const dir: V3 = [sgn * Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+          strand(from, dir, (0.05 + i * 0.008 + rnd() * 0.008) * hs * s * (0.7 + 0.3 * this.age), 0.18);
+        }
+      }
+      for (let i = 0; i < 3; i++) {
+        const from = local(sgn * (0.013 + i * 0.004), 0.017 + i * 0.001, 0.037 - i * 0.002);
+        const dir: V3 = [sgn * (0.25 + i * 0.2), 0.85, 0.35];
+        const dl = Math.hypot(...dir);
+        strand(from, [dir[0] / dl, dir[1] / dl, dir[2] / dl], (0.026 + rnd() * 0.008) * hs * s, 0.1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    const lines = new THREE.LineSegments(geo, this.whiskerMat);
+    lines.name = 'whiskers';
+    this.bones.head.add(lines);
+  }
+
+  private disposeMesh() {
+    if (!this.mesh) return;
+    this.group.remove(this.mesh);
+    this.mesh.traverse((o) => {
+      const g = (o as THREE.Mesh).geometry;
+      if (g) g.dispose();
+    });
+    this.mesh.skeleton.dispose();
+    this.mesh = null;
+  }
+
+  dispose() {
+    this.disposeMesh();
+    this.material.dispose();
+    this.eyeMats.forEach((m) => m.dispose());
+    this.whiskerMat.dispose();
+  }
+}
