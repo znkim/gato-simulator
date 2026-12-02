@@ -188,7 +188,7 @@ export class Cat {
     for (const sgn of [1, -1]) {
       for (let row = 0; row < 3; row++) {
         for (let i = 0; i < 4; i++) {
-          const from = local(sgn * (0.0095 + i * 0.002), -0.0155 - row * 0.003, 0.055 + L.ml - i * 0.0026);
+          const from = local(sgn * (0.0095 + i * 0.002), -0.0155 - row * 0.003, 0.047 + L.ml - i * 0.0026);
           const yaw = 0.95 + i * 0.1 + rnd() * 0.12;
           const pitch = 0.22 - row * 0.2 + (rnd() - 0.5) * 0.1;
           const dir: V3 = [sgn * Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
@@ -196,7 +196,7 @@ export class Cat {
         }
       }
       for (let i = 0; i < 3; i++) {
-        const from = local(sgn * (0.013 + i * 0.004), 0.017 + i * 0.001, 0.037 - i * 0.002);
+        const from = local(sgn * (0.014 + i * 0.004), 0.012 + i * 0.001, 0.031 - i * 0.002);
         const dir: V3 = [sgn * (0.25 + i * 0.2), 0.85, 0.35];
         const dl = Math.hypot(...dir);
         strand(from, [dir[0] / dl, dir[1] / dl, dir[2] / dl], (0.026 + rnd() * 0.008) * hs * s, 0.1);

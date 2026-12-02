@@ -118,7 +118,7 @@ function poseLoaf(cat: Cat) {
   layTail(cat, th, [0.95, 0.75, 0.35, 0.05], 0.42);
 }
 
-export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1) {
+export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overlay = true) {
   cat.resetPose();
   if (mode === 'rest') return;
   const b = cat.bones;
@@ -126,6 +126,7 @@ export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1) {
   const still = mode === 'sit' || mode === 'loaf';
   if (mode === 'sit') poseSit(cat);
   if (mode === 'loaf') poseLoaf(cat);
+  if (!overlay) return; // 정지 자세만 (비교/촬영용)
 
   // 공통(자세 위에 더해짐): 호흡, 꼬리 흔들기, 귀 움찔
   const breath = Math.sin(t * 2.2);

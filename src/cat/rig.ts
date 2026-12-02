@@ -96,9 +96,9 @@ export function computeProportions(g: Genome, age: number): Proportions {
   const teen = Math.sin(Math.PI * clamp01(age)) ** 2; // 청소년기: 다리·귀가 먼저 자람
   return {
     scale: lerp(0.36, 1, a) * lerp(0.88, 1.14, g.size),
-    headScale: lerp(1.7, 1.34, a),
+    headScale: lerp(1.62, 1.25, a),
     legLength: (lerp(0.88, 1.1, a) + 0.05 * teen) * lerp(0.9, 1.1, g.legLength) * (g.shortLegs ? 0.6 : 1),
-    bodyLength: lerp(0.72, 0.85, a) * lerp(0.93, 1.09, g.bodyLength),
+    bodyLength: lerp(0.7, 0.82, a) * lerp(0.93, 1.09, g.bodyLength),
     neck: lerp(0.7, 1, a),
     limb: lerp(1.34, 1.1, a) * lerp(0.88, 1.18, g.build),
     girth: lerp(1.08, 1.06, a) * lerp(0.9, 1.13, g.build) * (1 + 0.16 * g.weight * a),
@@ -134,16 +134,16 @@ export interface HeadLayout {
   earAxis: V3;
 }
 
-const EX = 0.0142;
-const EY = 0.004;
+const EX = 0.0172;
+const EY = 0.001;
 
 export function headLayout(P: Proportions, head: V3): HeadLayout {
   const hs = P.headScale;
   const C: V3 = [0, head[1] + hs * 0.01, head[2] + hs * 0.04];
-  const crx = lerp(0.0425, 0.038, P.headShape);
-  const zs = 0.047 * Math.sqrt(1 - (EX / crx) ** 2);
-  const eyeR = 0.0112 * P.eyeSize;
-  const tilt = lerp(0.4, 0.62, P.earSet);
+  const crx = lerp(0.047, 0.042, P.headShape);
+  const zs = 0.04 * Math.sqrt(1 - (EX / crx) ** 2);
+  const eyeR = 0.0104 * P.eyeSize;
+  const tilt = lerp(0.3, 0.5, P.earSet);
   const al = Math.hypot(Math.sin(tilt), Math.cos(tilt), 0.1);
   return {
     hs,
@@ -153,9 +153,9 @@ export function headLayout(P: Proportions, head: V3): HeadLayout {
     eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR + 0.0015)],
     eyeR,
     eyeSurfZ: zs,
-    earC: [hs * lerp(0.026, 0.032, P.earSet), C[1] + hs * 0.019, C[2] - hs * 0.004],
-    earH: 0.049 * hs * P.earSize,
-    earRb: 0.0245 * hs * lerp(1, P.earSize, 0.5),
+    earC: [hs * lerp(0.03, 0.036, P.earSet), C[1] + hs * 0.017, C[2] - hs * 0.004],
+    earH: 0.047 * hs * P.earSize,
+    earRb: 0.0215 * hs * lerp(1, P.earSize, 0.5),
     earAxis: [Math.sin(tilt) / al, Math.cos(tilt) / al, 0.1 / al],
   };
 }
@@ -178,8 +178,8 @@ export function computeJoints(P: Proportions): Record<string, V3> {
   J.spine3 = [0, 0.262 + lift, 0.05 * bl];
   J.chest = [0, 0.256 + lift, 0.12 * bl];
   J.neck1 = [0, 0.25 + lift, 0.185 * bl];
-  J.neck2 = [0, J.neck1[1] + 0.006 * P.neck, J.neck1[2] + 0.02 * P.neck];
-  J.head = [0, J.neck2[1] + 0.006 * P.neck, J.neck2[2] + 0.018 * P.neck];
+  J.neck2 = [0, J.neck1[1] + 0.03 * P.neck, J.neck1[2] + 0.011 * P.neck];
+  J.head = [0, J.neck2[1] + 0.03 * P.neck, J.neck2[2] + 0.011 * P.neck];
 
   const L = headLayout(P, J.head);
   J.jaw = [0, L.C[1] - L.hs * 0.022, L.C[2] - L.hs * 0.005];
@@ -197,7 +197,7 @@ export function computeJoints(P: Proportions): Record<string, V3> {
   for (let i = 0; i < TAIL_BONES; i++) {
     J[`tail${i + 1}`] = p;
     const t = i / (TAIL_BONES - 1);
-    const ang = lerp(-0.15, -0.75, smooth(t * 1.3)) + 0.7 * t * t * t;
+    const ang = lerp(-1.05, -1.42, smooth(t * 1.3)) + 1.15 * t * t * t;
     p = [0, p[1] + Math.sin(ang) * segLen, p[2] - Math.cos(ang) * segLen];
   }
   J.tailEnd = p;
@@ -209,9 +209,9 @@ export function computeJoints(P: Proportions): Record<string, V3> {
   J['carpus.L'] = [0.04 * st, legY(0.043), 0.128 + zF];
   J['frontPaw.L'] = [0.04 * st, PAW_H, 0.14 + zF];
   J['thigh.L'] = [0.038 * st, 0.215 + lift, -0.175 + zH];
-  J['shin.L'] = [0.052 * st, legY(0.135), -0.118 + zH];
-  J['hock.L'] = [0.044 * st, legY(0.07), -0.205 + zH];
-  J['hindPaw.L'] = [0.045 * st, PAW_H, -0.178 + zH];
+  J['shin.L'] = [0.052 * st, legY(0.135), -0.148 + zH];
+  J['hock.L'] = [0.044 * st, legY(0.078), -0.228 + zH];
+  J['hindPaw.L'] = [0.045 * st, PAW_H, -0.2 + zH];
 
   for (const name of Object.keys(J)) {
     if (name.endsWith('.L')) {

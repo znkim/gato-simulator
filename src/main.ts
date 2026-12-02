@@ -304,6 +304,7 @@ if (params.has('seed')) {
 }
 if (params.has('age')) view.age = Number(params.get('age'));
 if (params.has('fur')) genome.furLength = Number(params.get('fur'));
+if (params.has('white')) genome.white = Number(params.get('white'));
 if (params.has('anim')) view.animation = params.get('anim') as AnimMode;
 if (params.has('light')) view.light = Number(params.get('light'));
 if (params.has('pupil')) {
@@ -312,7 +313,7 @@ if (params.has('pupil')) {
   cat.setPupil(view.pupil);
 }
 applyLight();
-if (params.has('seed') || params.has('age') || params.has('fur')) {
+if (params.has('seed') || params.has('age') || params.has('fur') || params.has('white')) {
   gui.controllersRecursive().forEach((c) => c.updateDisplay());
   rebuild(false);
 }
@@ -343,7 +344,7 @@ renderer.setAnimationLoop(() => {
     view.pupil += (pupilForLight(view.light) - view.pupil) * (1 - Math.exp(-dt * 3));
     cat.setPupil(view.pupil);
   }
-  animateCat(cat, view.animation, t, view.speed);
+  animateCat(cat, view.animation, t, view.speed, !params.has('freeze'));
   controls.update();
   renderer.render(scene, camera);
 });
