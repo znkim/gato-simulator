@@ -233,7 +233,7 @@ export function buildCatMesh(
     pushTop4(b, acc);
     b.pa.push(parts[0] / total, parts[1] / total, parts[2] / total, parts[3] / total);
     const nose = nosePrim ? 1 - smooth(primDist(nosePrim, ax, y, z) / (0.0012 * hs)) : 0;
-    const rim = eyePrim ? 1 - smooth((Math.abs(primDist(eyePrim, ax, y, z)) - 0.0006 * hs) / (0.0024 * hs)) : 0;
+    const rim = eyePrim ? 1 - smooth((Math.abs(primDist(eyePrim, ax, y, z)) - 0.0006 * hs) / (0.0015 * hs)) : 0;
     b.pb.push(0, 0, nose, rim);
   }
 

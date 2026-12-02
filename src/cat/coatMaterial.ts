@@ -6,6 +6,8 @@ import { coatColors, type Genome } from './genome';
 
 const COMMON = /* glsl */ `
 uniform vec3 uHeadC;
+uniform float uShell, uFurFreq;
+varying float vFurLen;
 uniform vec3 uGround, uMark, uGround2, uMark2, uNoseCol, uPadCol, uEarCol, uSeed;
 uniform float uPattern, uContrast, uContrast2, uTortie, uTortieScale, uWhite, uPoint, uPointAmt, uCounter, uTick;
 varying vec3 vCanon;
@@ -115,7 +117,37 @@ export interface CoatMaterial extends THREE.MeshPhysicalMaterial {
   userData: { uniforms: Record<string, THREE.IUniform> };
 }
 
-export function createCoatMaterial(): CoatMaterial {
+// 털 가닥: 표준 좌표의 3D 셀마다 한 가닥. 위층으로 갈수록 가늘어지고, 뒤·아래로 눕는다
+const SHELL_FRAG = /* glsl */ `{
+   if (vFurLen < 0.0004) discard;
+   vec3 fp = (vCanon + vec3(0.0, 0.25, 0.45) * uShell * vFurLen) * uFurFreq;
+   float rnd = h13(floor(fp));
+   float rad = length(fract(fp) - 0.5);
+   if (rnd < uShell * uShell * 0.78 || rad > 0.68 * (1.0 - 0.62 * uShell)) discard;
+   diffuseColor.rgb *= mix(0.62, 1.06, uShell);
+ }`;
+const BASE_FRAG = /* glsl */ `diffuseColor.rgb *= mix(1.0, 0.7, smoothstep(0.004, 0.02, vFurLen));`;
+
+const FUR_VERT = /* glsl */ `
+attribute vec3 aCanon; attribute vec4 aPartA; attribute vec4 aPartB;
+varying vec3 vCanon; varying vec4 vPartA; varying vec4 vPartB; varying float vFurLen;
+uniform vec3 uHeadC; uniform float uShell, uFurLen, uScale;
+// 부위별 털 길이 (성체 기준 m): 몸통·꼬리·목덜미는 길고 얼굴·발은 짧다
+float furLength(){
+  float legW = aPartA.x, tailW = aPartA.y, headW = aPartA.z, pawW = aPartA.w;
+  float torsoW = clamp(1.0 - legW - tailW - headW - pawW, 0.0, 1.0);
+  float hz = aCanon.z - uHeadC.z, hy = aCanon.y - uHeadC.y;
+  float upper = smoothstep(0.09, 0.2, aCanon.y);
+  float ruff = smoothstep(0.012, -0.03, hz) + 0.6*smoothstep(0.018, 0.04, abs(aCanon.x))*(1.0 - smoothstep(-0.012, 0.012, hy));
+  float l = torsoW + tailW*1.25 + legW*mix(0.22, 0.9, upper) + pawW*0.12 + headW*(0.14 + 0.7*clamp(ruff, 0.0, 1.0));
+  l *= 1.0 - 0.88*aPartB.x;
+  l *= (1.0 - aPartB.y) * (1.0 - smoothstep(0.2, 0.5, aPartB.z)) * (1.0 - aPartB.w);
+  return uFurLen * l;
+}`;
+
+/** shared 가 주어지면 그 uniform 을 공유하는 털 셸(껍질 층) 머티리얼을 만든다. shell = 0..1 높이 */
+export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shell = 0): CoatMaterial {
+  const isShell = !!shared;
   const mat = new THREE.MeshPhysicalMaterial({
     roughness: 0.82,
     metalness: 0,
@@ -123,7 +155,11 @@ export function createCoatMaterial(): CoatMaterial {
     sheenRoughness: 0.55,
     sheenColor: new THREE.Color(0.5, 0.48, 0.45),
   }) as CoatMaterial;
-  const u: Record<string, THREE.IUniform> = {
+  const u: Record<string, THREE.IUniform> = shared ? { ...shared, uShell: { value: shell } } : {
+    uShell: { value: 0 },
+    uFurLen: { value: 0.004 },
+    uFurFreq: { value: 1100 },
+    uScale: { value: 1 },
     uGround: { value: new THREE.Color() },
     uMark: { value: new THREE.Color() },
     uGround2: { value: new THREE.Color() },
@@ -150,24 +186,22 @@ export function createCoatMaterial(): CoatMaterial {
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        `#include <common>
-attribute vec3 aCanon; attribute vec4 aPartA; attribute vec4 aPartB;
-varying vec3 vCanon; varying vec4 vPartA; varying vec4 vPartB;`,
+        '#include <common>' + FUR_VERT,
       )
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n vCanon = aCanon; vPartA = aPartA; vPartB = aPartB;`);
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n vCanon = aCanon; vPartA = aPartA; vPartB = aPartB; vFurLen = furLength(); transformed += (normal * uShell + vec3(0.0, -0.45, -0.35) * uShell * uShell) * (vFurLen * uScale);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${COMMON}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n diffuseColor.rgb = catCoat();`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n diffuseColor.rgb = catCoat(); ${isShell ? SHELL_FRAG : BASE_FRAG}`)
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.38, max(smoothstep(0.35, 0.6, vPartB.z), vPartB.w));`,
       );
   };
-  mat.customProgramCacheKey = () => 'cat-coat-v1';
+  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v1' : 'cat-coat-v1');
   return mat;
 }
 
-export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [number, number, number]): string {
+export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [number, number, number], scale: number): string {
   const c = coatColors(g);
   const u = mat.userData.uniforms;
   (u.uHeadC.value as THREE.Vector3).set(headC[0], headC[1], headC[2]);
@@ -190,6 +224,11 @@ export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [num
   // 포인트 색은 태어날 때 옅고 자라면서 진해진다
   u.uPointAmt.value = 0.3 + 0.7 * Math.min(1, age * 1.4);
   u.uCounter.value = c.counter;
+  // 털 길이: 단모 약 4mm ~ 장모 약 4cm. 새끼는 짧고 솜털이 있다
+  const a = Math.min(1, Math.max(0, age));
+  u.uFurLen.value = (0.0035 + 0.036 * g.furLength * g.furLength) * (0.6 + 0.4 * a) + 0.004 * (1 - a);
+  u.uFurFreq.value = 1250 - 500 * g.furLength;
+  u.uScale.value = scale;
   u.uTick.value = c.pattern === 3 && c.contrast > 0.5 ? 0.28 : 0;
   mat.sheenColor.set(c.ground).lerp(new THREE.Color(1, 1, 1), 0.5);
   mat.sheen = 0.45 + 0.4 * g.furLength;
