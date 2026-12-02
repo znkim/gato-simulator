@@ -329,7 +329,7 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
     for (let i = 0; i <= NU; i++) {
       const th = lerp(-thMax, thMax, i / NU);
       const co = -Math.cos(th) * 0.62 * rb * w, si = Math.sin(th) * rb * w;
-      const up = H * vv - 0.007 * hs;
+      const up = H * vv - 0.012 * hs;
       let p: V3 = [
         c[0] + A[0] * up + O[0] * co + S[0] * si,
         c[1] + A[1] * up + O[1] * co + S[1] * si,

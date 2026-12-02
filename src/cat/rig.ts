@@ -111,7 +111,7 @@ export function computeProportions(g: Genome, age: number): Proportions {
     earSize: (lerp(0.9, 1, a) + 0.1 * teen) * lerp(0.82, 1.25, g.earSize),
     earSet: g.earSet,
     earType: g.earType,
-    tailLength: lerp(0.62, 1, a) * lerp(0.18, 1.12, g.tailLength),
+    tailLength: lerp(0.8, 1, a) * lerp(0.18, 1.12, g.tailLength),
     tailThick: lerp(1.12, 1, a) * lerp(0.85, 1.25, g.tailThickness),
     fluff: (g.furLength * lerp(0.6, 1, a) + lerp(0.22, 0, a)) * 0.012,
   };
@@ -131,28 +131,28 @@ export interface HeadLayout {
   earAxis: V3;
 }
 
-const EX = 0.0205;
-const EY = 0.003;
+const EX = 0.0185;
+const EY = 0.004;
 
 export function headLayout(P: Proportions, head: V3): HeadLayout {
   const hs = P.headScale;
   const C: V3 = [0, head[1] + hs * 0.01, head[2] + hs * 0.04];
-  const crx = lerp(0.0455, 0.0395, P.headShape);
+  const crx = lerp(0.043, 0.038, P.headShape);
   const zs = 0.047 * Math.sqrt(1 - (EX / crx) ** 2);
-  const eyeR = 0.0115 * P.eyeSize;
-  const tilt = lerp(0.22, 0.5, P.earSet);
+  const eyeR = 0.0125 * P.eyeSize;
+  const tilt = lerp(0.28, 0.5, P.earSet);
   const al = Math.hypot(Math.sin(tilt), Math.cos(tilt), 0.1);
   return {
     hs,
     C,
     crx,
     ml: P.muzzle,
-    eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR + 0.001)],
+    eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR - 0.001)],
     eyeR,
     eyeSurfZ: zs,
-    earC: [hs * lerp(0.025, 0.032, P.earSet), C[1] + hs * 0.024, C[2] - hs * 0.008],
-    earH: 0.047 * hs * P.earSize,
-    earRb: 0.027 * hs * lerp(1, P.earSize, 0.5),
+    earC: [hs * lerp(0.022, 0.028, P.earSet), C[1] + hs * 0.025, C[2] - hs * 0.004],
+    earH: 0.056 * hs * P.earSize,
+    earRb: 0.0245 * hs * lerp(1, P.earSize, 0.5),
     earAxis: [Math.sin(tilt) / al, Math.cos(tilt) / al, 0.1 / al],
   };
 }
@@ -175,8 +175,8 @@ export function computeJoints(P: Proportions): Record<string, V3> {
   J.spine3 = [0, 0.262 + lift, 0.05 * bl];
   J.chest = [0, 0.256 + lift, 0.12 * bl];
   J.neck1 = [0, 0.25 + lift, 0.185 * bl];
-  J.neck2 = [0, J.neck1[1] + 0.022 * P.neck, J.neck1[2] + 0.036 * P.neck];
-  J.head = [0, J.neck2[1] + 0.02 * P.neck, J.neck2[2] + 0.03 * P.neck];
+  J.neck2 = [0, J.neck1[1] + 0.016 * P.neck, J.neck1[2] + 0.02 * P.neck];
+  J.head = [0, J.neck2[1] + 0.014 * P.neck, J.neck2[2] + 0.016 * P.neck];
 
   const L = headLayout(P, J.head);
   J.jaw = [0, L.C[1] - L.hs * 0.022, L.C[2] - L.hs * 0.005];

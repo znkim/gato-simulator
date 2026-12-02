@@ -101,6 +101,12 @@ vec3 catCoat(){
   coat = mix(coat, mix(uPadCol, pink, white*0.9), pad);
   coat = mix(coat, mix(uEarCol, coat, 0.25), vPartB.y*0.9);
   coat = mix(coat, mix(uMark*0.25, vec3(0.25, 0.12, 0.11), white), vPartB.w*0.92);
+  // 입선과 인중
+  float mx = abs(p.x);
+  float ym = -0.0243 - 0.003*sin(3.14159*clamp(mx/0.012, 0.0, 1.0));
+  float mouth = (1.0 - smoothstep(0.0005, 0.0013, abs(hy - ym))) * (1.0 - smoothstep(0.0095, 0.0125, mx));
+  float phil = (1.0 - smoothstep(0.0004, 0.001, mx)) * smoothstep(-0.0255, -0.0235, hy) * (1.0 - smoothstep(-0.016, -0.0145, hy));
+  coat = mix(coat, coat*0.22, max(mouth, phil) * headW * smoothstep(0.025, 0.035, hz) * 0.85);
   return coat;
 }
 `;

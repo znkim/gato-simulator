@@ -65,7 +65,7 @@ const view = {
   speed: 1,
   skeleton: false,
   wireframe: false,
-  pupil: 0.35,
+  pupil: 0.42,
   autoFrame: true,
 };
 

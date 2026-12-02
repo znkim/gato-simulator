@@ -5,12 +5,13 @@ import { buildAnatomy } from './anatomy';
 import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh } from './buildMesh';
 import { applyCoat, createCoatMaterial, type CoatMaterial } from './coatMaterial';
 import { defaultGenome, mulberry32, type Genome } from './genome';
-import { BONE_DEFS, computeJoints, computeProportions, headLayout, type HeadLayout, type Proportions, type V3 } from './rig';
+import { BONE_DEFS, computeJoints, computeProportions, type HeadLayout, type Proportions, type V3 } from './rig';
 
 // 무늬 좌표의 기준이 되는 표준 체형(기본 유전자의 성체)
 const CANON_P = computeProportions(defaultGenome(), 1);
 const CANON_JOINTS = computeJoints(CANON_P);
-const CANON_HEAD_C = headLayout(CANON_P, CANON_JOINTS.head).C;
+// 표준 좌표에서 머리는 '머리 단위'(headScale 1)로 정규화된다
+const CANON_HEAD_C: V3 = [0, CANON_JOINTS.head[1] + 0.01, CANON_JOINTS.head[2] + 0.04];
 
 const EYE_FRAG = /* glsl */ `
 uniform vec3 uIris; uniform vec3 uIrisInner; uniform float uDilate;
@@ -20,15 +21,17 @@ vec3 eyeColor(){
   float r = n.z > 0.0 ? length(n.xy) : 2.0;
   float irisR = 0.9;
   float rr = r / irisR;
-  vec2 pp = n.xy / (vec2(mix(0.07, 0.6, uDilate), 0.64) * irisR);
+  vec2 pp = n.xy / (vec2(mix(0.07, 0.7, uDilate), 0.72) * irisR);
   float pupil = 1.0 - smoothstep(0.9, 1.06, length(pp));
   float ang = atan(n.y, n.x);
   float streak = 0.5 + 0.5*sin(ang*46.0 + sin(ang*9.0)*2.0);
   vec3 iris = mix(uIrisInner, uIris, smoothstep(0.1, 0.75, rr));
   iris *= 0.78 + 0.3*streak*smoothstep(0.1, 0.5, rr);
-  iris *= 1.0 - 0.7*smoothstep(0.8, 1.0, rr);
+  iris *= 0.88 * (1.0 - 0.75*smoothstep(0.72, 1.0, rr));
   vec3 col = mix(iris, vec3(0.62, 0.58, 0.54), smoothstep(0.98, 1.03, rr));
-  return mix(col, vec3(0.004), pupil);
+  col = mix(col, vec3(0.004), pupil);
+  // 윗눈꺼풀 그림자
+  return col * mix(1.0, 0.4, smoothstep(0.15, 0.7, n.y));
 }`;
 
 export class Cat {
@@ -42,7 +45,7 @@ export class Cat {
   proportions!: Proportions;
   coatName = '';
   stats = { vertices: 0, triangles: 0, bones: BONE_DEFS.length, ms: 0 };
-  pupil = 0.35;
+  pupil = 0.42;
   private eyeMats: THREE.MeshPhysicalMaterial[] = [];
   private eyeUniforms: { uIris: THREE.IUniform; uIrisInner: THREE.IUniform; uDilate: THREE.IUniform }[] = [];
   private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.8 });
@@ -54,7 +57,7 @@ export class Cat {
       const uniforms = {
         uIris: { value: new THREE.Color() },
         uIrisInner: { value: new THREE.Color() },
-        uDilate: { value: 0.35 },
+        uDilate: { value: 0.42 },
       };
       const m = new THREE.MeshPhysicalMaterial({ roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
       m.onBeforeCompile = (shader) => {
@@ -158,7 +161,7 @@ export class Cat {
     ['eye.L', 'eye.R'].forEach((name, i) => {
       const eye = new THREE.Mesh(geo, this.eyeMats[i]);
       eye.name = name + '.mesh';
-      eye.rotation.y = (i === 0 ? 1 : -1) * 0.3;
+      eye.rotation.y = (i === 0 ? 1 : -1) * 0.16;
       this.bones[name].add(eye);
     });
   }
@@ -181,7 +184,7 @@ export class Cat {
     for (const sgn of [1, -1]) {
       for (let row = 0; row < 3; row++) {
         for (let i = 0; i < 4; i++) {
-          const from = local(sgn * (0.012 + i * 0.0022), -0.0175 - row * 0.0035, 0.052 + L.ml - i * 0.0028);
+          const from = local(sgn * (0.0095 + i * 0.002), -0.0155 - row * 0.003, 0.051 + L.ml - i * 0.0026);
           const yaw = 0.95 + i * 0.1 + rnd() * 0.12;
           const pitch = 0.22 - row * 0.2 + (rnd() - 0.5) * 0.1;
           const dir: V3 = [sgn * Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
