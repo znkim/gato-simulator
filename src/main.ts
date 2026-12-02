@@ -208,9 +208,12 @@ fCoat.add(genome, 'patternSeed', 0, 99999, 1).name('무늬 시드').onChange(coa
 const fView = gui.addFolder('리깅 / 보기');
 fView.add(view, 'animation', { '바인드 포즈': 'rest', 대기: 'idle', 걷기: 'walk', 앉기: 'sit', '식빵 자세': 'loaf' }).name('자세 / 애니메이션');
 fView.add(view, 'light', 0, 1, 0.01).name('조명 밝기').onChange(applyLight);
-fView.add(view, 'autoPupil').name('동공 자동 (조명 반응)');
+fView.add(view, 'autoPupil').name('동공 자동 (조명 반응)').listen();
 fView.add(view, 'speed', 0.2, 2.5, 0.05).name('걷기 속도');
-fView.add(view, 'pupil', 0, 1, 0.01).name('동공 크기 (수동)').listen().onChange((v: number) => cat.setPupil(v));
+fView.add(view, 'pupil', 0, 1, 0.01).name('동공 크기 (수동)').listen().onChange((v: number) => {
+  view.autoPupil = false; // 직접 만지면 수동으로 전환
+  cat.setPupil(v);
+});
 fView.add(view, 'skeleton').name('골격 표시').onChange(refreshHelpers);
 fView.add(view, 'wireframe').name('와이어프레임').onChange(refreshHelpers);
 fView.add(view, 'fur').name('털 표시').onChange(refreshHelpers);
@@ -303,6 +306,11 @@ if (params.has('age')) view.age = Number(params.get('age'));
 if (params.has('fur')) genome.furLength = Number(params.get('fur'));
 if (params.has('anim')) view.animation = params.get('anim') as AnimMode;
 if (params.has('light')) view.light = Number(params.get('light'));
+if (params.has('pupil')) {
+  view.autoPupil = false;
+  view.pupil = Number(params.get('pupil'));
+  cat.setPupil(view.pupil);
+}
 applyLight();
 if (params.has('seed') || params.has('age') || params.has('fur')) {
   gui.controllersRecursive().forEach((c) => c.updateDisplay());

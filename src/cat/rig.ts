@@ -81,6 +81,7 @@ export interface Proportions {
   cheeks: number;
   eyeSize: number;
   eyeShape: number;
+  eyeOpen: number;
   earSize: number;
   earSet: number;
   earType: EarType;
@@ -95,12 +96,12 @@ export function computeProportions(g: Genome, age: number): Proportions {
   const teen = Math.sin(Math.PI * clamp01(age)) ** 2; // 청소년기: 다리·귀가 먼저 자람
   return {
     scale: lerp(0.36, 1, a) * lerp(0.88, 1.14, g.size),
-    headScale: lerp(1.58, 1.1, a),
+    headScale: lerp(1.7, 1.34, a),
     legLength: (lerp(0.88, 1.1, a) + 0.05 * teen) * lerp(0.9, 1.1, g.legLength) * (g.shortLegs ? 0.6 : 1),
-    bodyLength: lerp(0.74, 0.9, a) * lerp(0.93, 1.09, g.bodyLength),
+    bodyLength: lerp(0.72, 0.85, a) * lerp(0.93, 1.09, g.bodyLength),
     neck: lerp(0.7, 1, a),
-    limb: lerp(1.3, 1, a) * lerp(0.88, 1.18, g.build),
-    girth: lerp(1.05, 1, a) * lerp(0.9, 1.13, g.build) * (1 + 0.16 * g.weight * a),
+    limb: lerp(1.34, 1.1, a) * lerp(0.88, 1.18, g.build),
+    girth: lerp(1.08, 1.06, a) * lerp(0.9, 1.13, g.build) * (1 + 0.16 * g.weight * a),
     belly: lerp(0.45, 0, a) + g.weight * 0.9 * lerp(0.3, 1, a),
     stance: lerp(0.94, 1.1, g.build),
     muzzle: lerp(-0.008, 0, a) + lerp(-0.006, 0.008, g.muzzle),
@@ -108,6 +109,7 @@ export function computeProportions(g: Genome, age: number): Proportions {
     cheeks: g.cheeks * lerp(0.5, 1, a),
     eyeSize: lerp(1.2, 1, a) * lerp(0.9, 1.12, g.eyeSize),
     eyeShape: g.eyeShape * lerp(0.2, 1, a),
+    eyeOpen: lerp(0.95, g.eyeOpen, a),
     earSize: (lerp(0.9, 1, a) + 0.1 * teen) * lerp(0.82, 1.25, g.earSize),
     earSet: g.earSet,
     earType: g.earType,
@@ -132,16 +134,16 @@ export interface HeadLayout {
   earAxis: V3;
 }
 
-const EX = 0.0185;
+const EX = 0.0142;
 const EY = 0.004;
 
 export function headLayout(P: Proportions, head: V3): HeadLayout {
   const hs = P.headScale;
   const C: V3 = [0, head[1] + hs * 0.01, head[2] + hs * 0.04];
-  const crx = lerp(0.0415, 0.037, P.headShape);
+  const crx = lerp(0.0425, 0.038, P.headShape);
   const zs = 0.047 * Math.sqrt(1 - (EX / crx) ** 2);
-  const eyeR = 0.0125 * P.eyeSize;
-  const tilt = lerp(0.28, 0.5, P.earSet);
+  const eyeR = 0.0112 * P.eyeSize;
+  const tilt = lerp(0.4, 0.62, P.earSet);
   const al = Math.hypot(Math.sin(tilt), Math.cos(tilt), 0.1);
   return {
     hs,
@@ -151,8 +153,8 @@ export function headLayout(P: Proportions, head: V3): HeadLayout {
     eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR + 0.0015)],
     eyeR,
     eyeSurfZ: zs,
-    earC: [hs * lerp(0.022, 0.028, P.earSet), C[1] + hs * 0.025, C[2] - hs * 0.004],
-    earH: 0.056 * hs * P.earSize,
+    earC: [hs * lerp(0.026, 0.032, P.earSet), C[1] + hs * 0.019, C[2] - hs * 0.004],
+    earH: 0.049 * hs * P.earSize,
     earRb: 0.0245 * hs * lerp(1, P.earSize, 0.5),
     earAxis: [Math.sin(tilt) / al, Math.cos(tilt) / al, 0.1 / al],
   };

@@ -21,6 +21,7 @@ export interface Genome {
   cheeks: number;
   eyeSize: number;
   eyeShape: number; // 0 둥근 눈 .. 1 아몬드형
+  eyeOpen: number; // 0 졸린 눈(윗눈꺼풀이 덮음) .. 1 동그랗게 뜬 눈
   // 귀 / 꼬리
   earSize: number;
   earSet: number; // 0 모임 .. 1 벌어짐
@@ -61,13 +62,14 @@ export function defaultGenome(): Genome {
     bodyLength: 0.5,
     legLength: 0.5,
     shortLegs: false,
-    build: 0.5,
-    weight: 0.2,
+    build: 0.6,
+    weight: 0.45,
     headShape: 0.4,
     muzzle: 0.5,
     cheeks: 0.4,
     eyeSize: 0.5,
     eyeShape: 0.5,
+    eyeOpen: 0.72,
     earSize: 0.5,
     earSet: 0.5,
     earType: 'straight',
@@ -80,10 +82,10 @@ export function defaultGenome(): Genome {
     agouti: true,
     tabby: 'mackerel',
     silver: false,
-    white: 0.3,
+    white: 0.4,
     colorpoint: false,
-    eyeColorL: '#a9a243',
-    eyeColorR: '#a9a243',
+    eyeColorL: '#8f9a55',
+    eyeColorR: '#8f9a55',
     patternSeed: 1,
   };
 }
@@ -119,6 +121,7 @@ export function randomGenome(seed: number): Genome {
   g.cheeks = r();
   g.eyeSize = mid();
   g.eyeShape = r();
+  g.eyeOpen = 0.4 + 0.55 * r();
   g.earSize = mid();
   g.earSet = mid();
   g.earType = pick<EarType>([['straight', 93], ['fold', 4], ['curl', 3]]);
@@ -172,7 +175,7 @@ export interface CoatColors {
 }
 
 const EU: Record<string, { mark: string; ground: string; nose: string; pad: string; label: string }> = {
-  black: { mark: '#1d1714', ground: '#8f7350', nose: '#8f463f', pad: '#2a2022', label: '블랙' },
+  black: { mark: '#1d1714', ground: '#8a8172', nose: '#8f463f', pad: '#2a2022', label: '블랙' },
   chocolate: { mark: '#4a2c1c', ground: '#a98263', nose: '#8a5244', pad: '#7a4a40', label: '초콜릿' },
   cinnamon: { mark: '#7a4526', ground: '#c49a72', nose: '#b06a55', pad: '#b9796c', label: '시나몬' },
   blue: { mark: '#5d6470', ground: '#a8a8a4', nose: '#6f6a72', pad: '#5f5a63', label: '블루' },

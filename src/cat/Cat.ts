@@ -27,7 +27,7 @@ vec3 eyeColor(){
   float streak = 0.5 + 0.5*sin(ang*46.0 + sin(ang*9.0)*2.0);
   vec3 iris = mix(uIrisInner, uIris, smoothstep(0.1, 0.75, rr));
   iris *= 0.78 + 0.3*streak*smoothstep(0.1, 0.5, rr);
-  iris *= 0.88 * (1.0 - 0.75*smoothstep(0.72, 1.0, rr));
+  iris *= 0.62 * (1.0 - 0.75*smoothstep(0.72, 1.0, rr));
   vec3 col = mix(iris, vec3(0.62, 0.58, 0.54), smoothstep(0.98, 1.03, rr));
   col = mix(col, vec3(0.004), pupil);
   // 윗눈꺼풀 그림자
@@ -51,7 +51,7 @@ export class Cat {
   private furGroup = new THREE.Group();
   private shellMats: CoatMaterial[] = [];
   furVisible = true;
-  private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.8 });
+  private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.38 });
 
   constructor(genome: Genome, age = 1) {
     this.genome = genome;

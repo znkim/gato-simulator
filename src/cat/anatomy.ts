@@ -35,7 +35,7 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   torso('chest', mid(J.chest, J.neck1), 0.053 * g, 0.067 * g, 0.066 * bl);
   torso('spine1', mid(J.spine1, J.spine2), 0.05 * g, 0.06 * g + P.belly * 0.016, zr);
   torso('hips', mid(J.hips, J.spine1), 0.049 * g, 0.057 * g + P.belly * 0.008, 0.07 * bl);
-  torso('hips', add(J.hips, 0, -0.004, -0.008), 0.041 * g, 0.045 * g, 0.036);
+  torso('hips', add(J.hips, 0, -0.006, -0.014), 0.044 * g, 0.052 * g, 0.044);
   // 앞가슴(흉골)
   push(ell(B.chest, PART_NONE, [0, J.chest[1] - 0.062 * g, J.neck1[2] - 0.02], [0.036 * g + f * 1.4, 0.038 * g + f * 1.2, 0.034 + f], 0.025));
 
@@ -44,8 +44,8 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   const n1 = add(J.neck1, 0, -0.036 * nk, 0);
   const n2 = add(J.neck2, 0, -0.03 * nk, 0.004);
   const n3 = add(J.head, 0, -0.016 * nk, 0.012);
-  push(cone(B.neck1, PART_NONE, n1, n2, 0.048 * nk + f * 1.3, 0.044 * nk + f * 1.3, 0.025));
-  push(cone(B.neck2, PART_NONE, n2, n3, 0.044 * nk + f * 1.3, 0.038 * nk + f * 1.1, 0.02));
+  push(cone(B.neck1, PART_NONE, n1, n2, 0.054 * nk + f * 1.3, 0.05 * nk + f * 1.3, 0.025));
+  push(cone(B.neck2, PART_NONE, n2, n3, 0.05 * nk + f * 1.3, 0.043 * nk + f * 1.1, 0.02));
 
   // ---------- 머리 ----------
   const L = headLayout(P, J.head);
@@ -56,15 +56,14 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   const hr = (x: number, y: number, z: number): V3 => [x * hs, y * hs, z * hs];
   const hk = (k: number) => k * hs;
   const ch = P.cheeks;
-  push(ell(B.head, PART_HEAD, hp(0, 0, 0), [L.crx * hs + f * 0.4, 0.041 * hs + f * 0.3, 0.047 * hs], hk(0.012)));
-  push(ell(B.head, PART_HEAD, hp(0, 0.01, 0.025), hr(0.03, 0.02, 0.022), hk(0.012))); // 이마
-  push(ell(B.head, PART_HEAD, hp(0.023, -0.009, 0.012), [(0.0145 + ch * 0.006) * hs + f * 1.2, (0.015 + ch * 0.004) * hs + f * 0.6, 0.022 * hs], hk(0.014))); // 광대/볼
-  push(ell(B.head, PART_HEAD, hp(0.019, 0.0145, 0.029), hr(0.012, 0.0045, 0.009), hk(0.008), { roll: 0.2 })); // 눈두덩
-  push(cone(B.head, PART_HEAD, hp(0, 0, 0.034), hp(0, -0.011, 0.053 + ml), 0.014 * hs, 0.0088 * hs, hk(0.012))); // 콧등
-  push(ell(B.head, PART_HEAD, hp(0.0078, -0.018, 0.049 + ml), hr(0.0105, 0.0082, 0.0098), hk(0.005))); // 수염 패드
-  push(ell(B.head, PART_HEAD, hp(0, -0.0115, 0.0598 + ml), hr(0.0048, 0.0032, 0.003), hk(0.003)), 'nose'); // 코
-  push(cone(B.jaw, PART_HEAD, hp(0.013, -0.027, 0.004), hp(0.004, -0.0275, 0.03 + ml * 0.8), 0.013 * hs, 0.007 * hs, hk(0.01))); // 아래턱
-  push(ell(B.jaw, PART_HEAD, hp(0, -0.027, 0.035 + ml * 0.85), hr(0.0068, 0.0058, 0.0068), hk(0.005))); // 턱끝
+  push(ell(B.head, PART_HEAD, hp(0, 0, 0), [L.crx * hs + f * 0.4, 0.0375 * hs + f * 0.3, 0.047 * hs], hk(0.012)));
+  push(ell(B.head, PART_HEAD, hp(0, 0.011, 0.0225), hr(0.03, 0.02, 0.022), hk(0.012))); // 이마
+  push(ell(B.head, PART_HEAD, hp(0.024, -0.011, 0.013), [(0.0125 + ch * 0.005) * hs + f * 1.2, (0.013 + ch * 0.004) * hs + f * 0.6, 0.022 * hs], hk(0.014))); // 광대/볼
+  push(cone(B.head, PART_HEAD, hp(0, -0.001, 0.033), hp(0, -0.011, 0.049 + ml), 0.0138 * hs, 0.0108 * hs, hk(0.012))); // 콧등
+  push(ell(B.head, PART_HEAD, hp(0.0082, -0.018, 0.047 + ml), hr(0.0105, 0.0085, 0.0098), hk(0.005))); // 수염 패드
+  push(ell(B.head, PART_HEAD, hp(0, -0.0118, 0.0565 + ml), hr(0.0058, 0.0038, 0.0032), hk(0.004)), 'nose'); // 코
+  push(cone(B.jaw, PART_HEAD, hp(0.014, -0.028, 0.004), hp(0.005, -0.0295, 0.033 + ml * 0.8), 0.0155 * hs, 0.0105 * hs, hk(0.01))); // 아래턱
+  push(ell(B.jaw, PART_HEAD, hp(0, -0.0295, 0.038 + ml * 0.85), hr(0.0105, 0.0085, 0.0095), hk(0.005))); // 턱끝
 
   // 귀 밑동: 귀 셸이 두개골에서 자연스럽게 솟도록 받쳐 준다
   {
@@ -73,9 +72,9 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   }
 
   // 눈구멍 (아몬드형으로 깎아냄)
-  const ew = 0.0105 * P.eyeSize;
-  const eh = lerp(0.0092, 0.0072, P.eyeShape) * P.eyeSize;
-  const eye = ell(B.head, PART_HEAD, hp(0.0185, 0.004, L.eyeSurfZ - 0.004), hr(ew, eh, 0.011), hk(0.0025), {
+  const ew = 0.009 * P.eyeSize;
+  const eh = lerp(0.0082, 0.0064, P.eyeShape) * P.eyeSize;
+  const eye = ell(B.head, PART_HEAD, hp(0.0142, 0.004, L.eyeSurfZ - 0.004), hr(ew, eh, 0.011), hk(0.0025), {
     roll: lerp(0.14, 0.36, P.eyeShape),
     yaw: 0.22,
   });
@@ -109,9 +108,6 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   // ---------- 뒷다리 ----------
   const th = J['thigh.L'], sh = J['shin.L'], hk2 = J['hock.L'], hpw = J['hindPaw.L'];
   push(cone(B['thigh.L'], PART_LEG, th, sh, 0.036 * l + f * 0.6, 0.024 * l + fl, 0.03));
-  // 옆구리 주름: 배에서 무릎으로 이어지는 피부
-  const bellyY = J.spine1[1] + 0.008 - 2 * (0.06 * g + P.belly * 0.016);
-  push(cone(B['thigh.L'], PART_NONE, [0.03 * g, bellyY + 0.032, mid(J.spine1, J.spine2)[2]], add(sh, -0.008, 0.022, -0.008), 0.026 * g, 0.017 * l, 0.03));
   push(ell(B['thigh.L'], PART_LEG, add(mid(th, sh, 0.36), -0.002, 0.006, -0.013), [0.027 * l + f * 0.6, 0.054 * l, 0.04 * l + f * 0.8], 0.035, { pitch: 0.5 })); // 허벅지 근육
   push(cone(B['shin.L'], PART_LEG, sh, hk2, 0.021 * l + fl, 0.0115 * l + fl * 0.6, 0.018));
   push(ell(B['shin.L'], PART_LEG, add(mid(sh, hk2, 0.3), 0, 0, -0.006), [0.0135 * l, 0.03 * l, 0.017 * l], 0.015, { pitch: -0.9 })); // 종아리

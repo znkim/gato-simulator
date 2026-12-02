@@ -35,7 +35,7 @@ vec3 catCoat(){
   // --- 몸통 줄무늬 ---
   float sb = 0.0;
   if (uPattern < 0.5) {
-    sb = band(p.z*250.0 + p.y*45.0 + n1*9.0 + n2*7.0, 0.5);
+    sb = band(p.z*290.0 + p.y*45.0 + n1*11.0 + n2*8.0, 0.56) * (0.55 + 0.6*vnoise(q*vec3(40.0, 26.0, 40.0)));
   } else if (uPattern < 1.5) {
     float r = length((p.zy - vec2(-0.02, 0.205))*vec2(1.0, 1.35));
     float swirl = band(r*210.0 + n2*7.0, 0.42);
@@ -62,7 +62,10 @@ vec3 catCoat(){
 
   // --- 바탕색 + 배 쪽 밝기 ---
   float under = torsoW * (1.0 - smoothstep(0.17, 0.215, p.y)) + headW * (1.0 - smoothstep(-0.046, -0.026, hy)) + legW * 0.35;
-  under = clamp(under, 0.0, 1.0);
+  // 눈 주위의 밝은 테두리 털
+  float eyeRing = headW * (1.0 - smoothstep(0.011, 0.019, length(vec2(abs(p.x) - 0.0142, (hy - 0.004)*1.25)))) * smoothstep(0.015, 0.03, hz);
+  under = clamp(under + 0.8*eyeRing, 0.0, 1.0);
+  stripe *= 1.0 - 0.8*eyeRing;
   vec3 c1 = mix(uGround, uMark, stripe*uContrast);
   c1 = mix(c1, mix(uGround, vec3(1.0), 0.5), under*uCounter*(1.0 - 0.6*stripe*uContrast));
   vec3 c2 = mix(uGround2, uMark2, stripe*uContrast2);
@@ -73,7 +76,7 @@ vec3 catCoat(){
   // 털결/틱킹
   float grain = vnoise(p*vec3(1500.0, 1500.0, 520.0));
   float grain2 = vnoise(p*vec3(380.0, 380.0, 140.0) + 5.0);
-  coat *= 0.9 + (0.1 + uTick)*grain + 0.1*grain2;
+  coat *= 0.86 + (0.16 + uTick)*grain + 0.12*grain2;
 
   // --- 컬러포인트 (얼굴/귀/다리/꼬리만 진함) ---
   float face = headW * smoothstep(0.001, 0.046, hz) * (1.0 - 0.55*smoothstep(0.02, 0.042, abs(p.x)));
@@ -98,7 +101,11 @@ vec3 catCoat(){
 
   // --- 피부: 코, 발바닥 젤리, 귀 안쪽, 눈가 ---
   vec3 pink = vec3(0.72, 0.36, 0.36);
-  coat = mix(coat, mix(uNoseCol, pink, white*0.9), smoothstep(0.35, 0.6, vPartB.z));
+  // 코: 역삼각형 (위가 넓고 아래가 뾰족)
+  float ny = (hy + 0.0162) / 0.0082;
+  float tri = smoothstep(0.0, 0.14, ny) * (1.0 - smoothstep(0.9, 1.04, ny)) * (1.0 - smoothstep(0.0062*ny - 0.0005, 0.0062*ny + 0.0005, abs(p.x)));
+  float noseMask = tri * headW * smoothstep(0.03, 0.038, hz);
+  coat = mix(coat, mix(uNoseCol, pink, white*0.35), noseMask);
   float pad = pawW * (1.0 - smoothstep(0.0022, 0.0042, p.y));
   coat = mix(coat, mix(uPadCol, pink, white*0.9), pad);
   coat = mix(coat, mix(uEarCol, coat, 0.25), vPartB.y*0.9);
