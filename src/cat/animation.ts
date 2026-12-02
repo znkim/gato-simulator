@@ -55,16 +55,20 @@ function layTail(cat: Cat, hipW: number, down: number[], curl: number) {
 function poseSit(cat: Cat) {
   const b = cat.bones;
   const s = cat.proportions.scale;
-  const curve = 0.11;
+  const curve = 0.17;
   const apply = (th: number) => {
     b.hips.position.copy(cat.rest.hips);
     b.hips.rotation.x = th;
+    // 앉으면 엉덩이·배가 옆으로 퍼진다 (서양배 모양). 가슴에서 원래 폭으로 되돌린다
+    b.hips.scale.x = 1.4;
+    b.spine3.scale.x = 0.88;
+    b.chest.scale.x = 1 / (1.4 * 0.88);
     b.spine1.rotation.x = curve;
     b.spine2.rotation.x = curve;
     b.spine3.rotation.x = curve;
     b.chest.rotation.x = curve * 0.5;
     const chestW = th + curve * 3.5;
-    foldHind(cat, th, -1.0, 0.2, -1.08, 0.12);
+    foldHind(cat, th, -1.0, 0.2, -1.08, 0.17);
     for (const sd of ['.L', '.R']) {
       // 앞다리는 수직으로 버틴다
       b['scapula' + sd].rotation.x = -chestW * 0.5;
@@ -130,7 +134,8 @@ export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overl
 
   // 공통(자세 위에 더해짐): 호흡, 꼬리 흔들기, 귀 움찔
   const breath = Math.sin(t * 2.2);
-  b.spine3.scale.set(1 + 0.012 * breath, 1 + 0.012 * breath, 1);
+  b.spine3.scale.x *= 1 + 0.012 * breath;
+  b.spine3.scale.y *= 1 + 0.012 * breath;
   for (let i = 1; i <= TAIL_BONES; i++) {
     const k = i / TAIL_BONES;
     const amp = still ? 0.05 * k * k : 0.16 * k;

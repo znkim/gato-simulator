@@ -134,7 +134,7 @@ export interface HeadLayout {
   earAxis: V3;
 }
 
-const EX = 0.0172;
+const EX = 0.0152;
 const EY = 0.001;
 
 export function headLayout(P: Proportions, head: V3): HeadLayout {
@@ -150,7 +150,7 @@ export function headLayout(P: Proportions, head: V3): HeadLayout {
     C,
     crx,
     ml: P.muzzle,
-    eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR + 0.0015)],
+    eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR + 0.0002)],
     eyeR,
     eyeSurfZ: zs,
     earC: [hs * lerp(0.03, 0.036, P.earSet), C[1] + hs * 0.017, C[2] - hs * 0.004],

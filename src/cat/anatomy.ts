@@ -56,14 +56,15 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   const hr = (x: number, y: number, z: number): V3 => [x * hs, y * hs, z * hs];
   const hk = (k: number) => k * hs;
   const ch = P.cheeks;
-  push(ell(B.head, PART_HEAD, hp(0, 0, 0), [L.crx * hs + f * 0.4, 0.034 * hs + f * 0.3, 0.04 * hs], hk(0.012)));
+  push(ell(B.head, PART_HEAD, hp(0, 0, 0), [L.crx * hs + f * 0.4, 0.037 * hs + f * 0.3, 0.04 * hs], hk(0.012)));
   push(ell(B.head, PART_HEAD, hp(0, 0.009, 0.016), hr(0.03, 0.018, 0.022), hk(0.012))); // 이마
   push(ell(B.head, PART_HEAD, hp(0.026, -0.011, 0.009), [(0.0125 + ch * 0.005) * hs + f * 1.2, (0.013 + ch * 0.004) * hs + f * 0.6, 0.022 * hs], hk(0.014))); // 광대/볼
-  push(cone(B.head, PART_HEAD, hp(0, -0.001, 0.027), hp(0, -0.011, 0.042 + ml), 0.0138 * hs, 0.0108 * hs, hk(0.012))); // 콧등
-  push(ell(B.head, PART_HEAD, hp(0.0082, -0.018, 0.04 + ml), hr(0.0105, 0.0085, 0.0098), hk(0.005))); // 수염 패드
-  push(ell(B.head, PART_HEAD, hp(0, -0.0118, 0.0495 + ml), hr(0.0058, 0.0038, 0.0032), hk(0.004)), 'nose'); // 코
-  push(cone(B.jaw, PART_HEAD, hp(0.014, -0.028, 0.004), hp(0.005, -0.0295, 0.026 + ml * 0.8), 0.0155 * hs, 0.0105 * hs, hk(0.01))); // 아래턱
-  push(ell(B.jaw, PART_HEAD, hp(0, -0.0295, 0.031 + ml * 0.85), hr(0.0105, 0.0085, 0.0095), hk(0.005))); // 턱끝
+  push(cone(B.head, PART_HEAD, hp(0, 0.003, 0.031), hp(0, -0.011, 0.046 + ml), 0.0108 * hs, 0.0102 * hs, hk(0.009))); // 콧등
+  push(ell(B.head, PART_HEAD, hp(0.015, 0.0125, 0.0305), hr(0.0125, 0.0055, 0.009), hk(0.008), { roll: -0.12 })); // 눈썹뼈
+  push(ell(B.head, PART_HEAD, hp(0.0082, -0.018, 0.044 + ml), hr(0.0105, 0.0085, 0.0098), hk(0.005))); // 수염 패드
+  push(ell(B.head, PART_HEAD, hp(0, -0.0118, 0.0535 + ml), hr(0.0058, 0.0038, 0.0032), hk(0.004)), 'nose'); // 코
+  push(cone(B.jaw, PART_HEAD, hp(0.014, -0.028, 0.004), hp(0.005, -0.0295, 0.029 + ml * 0.8), 0.0155 * hs, 0.0105 * hs, hk(0.01))); // 아래턱
+  push(ell(B.jaw, PART_HEAD, hp(0, -0.0295, 0.034 + ml * 0.85), hr(0.0105, 0.0085, 0.0095), hk(0.005))); // 턱끝
 
   // 귀 밑동: 귀 셸이 두개골에서 자연스럽게 솟도록 받쳐 준다
   {
@@ -74,7 +75,7 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   // 눈구멍 (아몬드형으로 깎아냄)
   const ew = 0.0084 * P.eyeSize;
   const eh = lerp(0.0076, 0.006, P.eyeShape) * P.eyeSize;
-  const eye = ell(B.head, PART_HEAD, hp(0.0172, 0.001, L.eyeSurfZ - 0.004), hr(ew, eh, 0.011), hk(0.0025), {
+  const eye = ell(B.head, PART_HEAD, hp(0.0152, 0.001, L.eyeSurfZ - 0.004), hr(ew, eh, 0.011), hk(0.0025), {
     roll: lerp(0.14, 0.36, P.eyeShape),
     yaw: 0.22,
   });

@@ -188,7 +188,7 @@ export class Cat {
     for (const sgn of [1, -1]) {
       for (let row = 0; row < 3; row++) {
         for (let i = 0; i < 4; i++) {
-          const from = local(sgn * (0.0095 + i * 0.002), -0.0155 - row * 0.003, 0.047 + L.ml - i * 0.0026);
+          const from = local(sgn * (0.0095 + i * 0.002), -0.0155 - row * 0.003, 0.051 + L.ml - i * 0.0026);
           const yaw = 0.95 + i * 0.1 + rnd() * 0.12;
           const pitch = 0.22 - row * 0.2 + (rnd() - 0.5) * 0.1;
           const dir: V3 = [sgn * Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];

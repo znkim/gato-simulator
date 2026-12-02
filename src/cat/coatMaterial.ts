@@ -63,7 +63,7 @@ vec3 catCoat(){
   // --- 바탕색 + 배 쪽 밝기 ---
   float under = torsoW * (1.0 - smoothstep(0.17, 0.215, p.y)) + headW * (1.0 - smoothstep(-0.046, -0.026, hy)) + legW * 0.35;
   // 눈 주위의 밝은 테두리 털
-  float eyeRing = headW * (1.0 - smoothstep(0.011, 0.019, length(vec2(abs(p.x) - 0.0172, (hy - 0.001)*1.25)))) * smoothstep(0.015, 0.03, hz);
+  float eyeRing = headW * (1.0 - smoothstep(0.011, 0.019, length(vec2(abs(p.x) - 0.0152, (hy - 0.001)*1.25)))) * smoothstep(0.015, 0.03, hz);
   under = clamp(under + 0.8*eyeRing, 0.0, 1.0);
   stripe *= 1.0 - 0.8*eyeRing;
   vec3 c1 = mix(uGround, uMark, stripe*uContrast);
@@ -90,7 +90,7 @@ vec3 catCoat(){
     float wf = 1.0 - smoothstep(0.0, 0.3, p.y);
     float chest = 0.92 * smoothstep(0.1, 0.19, p.z) * (1.0 - smoothstep(0.2, 0.3, p.y)) * (1.0 - headW);
     float muzzle = headW * smoothstep(0.011, 0.046, hz) * (1.0 - smoothstep(-0.018, 0.017, hy));
-    float blaze = headW * 0.8 * (1.0 - smoothstep(0.0, 0.006 + 0.03*uWhite, abs(p.x))) * smoothstep(0.001, 0.031, hz);
+    float blaze = smoothstep(0.45, 0.7, uWhite) * headW * 0.8 * (1.0 - smoothstep(0.0, 0.006 + 0.03*uWhite, abs(p.x))) * smoothstep(0.001, 0.031, hz);
     wf = max(max(wf, chest), max(muzzle, blaze));
     wf -= 0.25*tailW*smoothstep(-0.47, -0.3, p.z);
     wf += 0.42*(fbm(q*6.0 + 21.0) - 0.47) + 0.05*n1;
@@ -104,7 +104,7 @@ vec3 catCoat(){
   // 코: 역삼각형 (위가 넓고 아래가 뾰족)
   float ny = (hy + 0.0162) / 0.0082;
   float tri = smoothstep(0.0, 0.14, ny) * (1.0 - smoothstep(0.9, 1.04, ny)) * (1.0 - smoothstep(0.0062*ny - 0.0005, 0.0062*ny + 0.0005, abs(p.x)));
-  float noseMask = tri * headW * smoothstep(0.024, 0.032, hz);
+  float noseMask = tri * headW * smoothstep(0.028, 0.036, hz);
   coat = mix(coat, mix(uNoseCol, pink, white*0.35), noseMask);
   float pad = pawW * (1.0 - smoothstep(0.0022, 0.0042, p.y));
   coat = mix(coat, mix(uPadCol, pink, white*0.9), pad);
