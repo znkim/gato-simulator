@@ -10,7 +10,7 @@ export const PART_HEAD = 2;
 export const PART_PAW = 3;
 
 export interface Prim {
-  kind: 0 | 1; // 0 타원체, 1 둥근 원뿔
+  kind: 0 | 1 | 2; // 0 타원체, 1 둥근 원뿔, 2 눈매(위·아래 눈꺼풀 곡선으로 둘러싼 구멍)
   bone: number;
   part: number;
   k: number; // 블렌딩 반경
@@ -21,6 +21,8 @@ export interface Prim {
   cx: number; cy: number; cz: number;
   rx: number; ry: number; rz: number;
   m: Float64Array | null; // world→local 회전 (3x3 행 우선)
+  // 눈매: [안쪽 폭, 바깥 폭, 윗꺼풀 높이, 아랫꺼풀 높이, 안쪽 뾰족함, 바깥 뾰족함, 윗꺼풀 꼭짓점 치우침, 안쪽 눈구석 처짐, 깊이]
+  lens: Float64Array | null;
   // 둥근 원뿔
   bax: number; bay: number; baz: number;
   l2: number; rr: number; a2: number; il2: number; r1: number; r2: number;
@@ -31,7 +33,7 @@ export interface Prim {
 function blank(bone: number, part: number, k: number): Prim {
   return {
     kind: 0, bone, part, k, sub: false, lateral: false, tag: '',
-    cx: 0, cy: 0, cz: 0, rx: 1, ry: 1, rz: 1, m: null,
+    cx: 0, cy: 0, cz: 0, rx: 1, ry: 1, rz: 1, m: null, lens: null,
     bax: 0, bay: 0, baz: 0, l2: 0, rr: 0, a2: 0, il2: 0, r1: 0, r2: 0,
     bx: 0, by: 0, bz: 0, br: 0,
   };
@@ -64,6 +66,43 @@ export function ell(
   return p;
 }
 
+/**
+ * 눈매 구멍. 눈 평면(local x = 바깥쪽, y = 위)에서 윗꺼풀·아랫꺼풀 곡선을 따로 그리고 앞뒤(z)로 밀어낸 모양이다.
+ * 타원과 달리 위·아래 선을 따로 잡을 수 있고, 양 끝(눈구석)이 뾰족하게 모이며, 안쪽 눈구석은 코 쪽으로 처진다.
+ */
+export function lens(
+  bone: number, part: number, c: V3,
+  o: { wi: number; wo: number; hu: number; hl: number; pi: number; po: number; peak: number; drop: number; depth: number },
+  k: number, rot?: { pitch?: number; yaw?: number; roll?: number },
+): Prim {
+  const p = blank(bone, part, k);
+  p.kind = 2;
+  p.cx = c[0]; p.cy = c[1]; p.cz = c[2];
+  p.lens = new Float64Array([o.wi, o.wo, o.hu, o.hl, o.pi, o.po, o.peak, o.drop, o.depth]);
+  if (rot) p.m = rotInv(rot.pitch ?? 0, rot.yaw ?? 0, rot.roll ?? 0);
+  p.bx = c[0]; p.by = c[1]; p.bz = c[2];
+  p.br = Math.hypot(Math.max(o.wi, o.wo), Math.max(o.hu, o.hl) + o.drop, o.depth);
+  p.lateral = c[0] > 1e-6;
+  return p;
+}
+
+/** 눈 평면에서 눈매 안쪽이면 음수인 값 (y 방향 거리 기준) */
+function lensField(q: Float64Array, x: number, y: number): number {
+  const inner = x < 0;
+  const w = inner ? q[0] : q[1];
+  const u = x / w;
+  const au = Math.abs(u);
+  // 안쪽 눈구석은 아래(코 쪽)로 처진다: 눈구석을 잇는 기준선이 안쪽에서 휘어 내려간다
+  const ub = inner ? Math.min(au, 1) : 0;
+  const yb = -q[7] * ub * ub;
+  if (au >= 1) return Math.hypot((au - 1) * w, y - yb);
+  const prof = Math.pow(1 - au * au, inner ? q[4] : q[5]);
+  // 윗꺼풀 꼭짓점을 안쪽·바깥쪽으로 옮긴다 (양 끝은 그대로)
+  const us = Math.max(-1, Math.min(1, u + q[6] * (1 - u * u)));
+  const profU = Math.pow(1 - us * us, inner ? q[4] : q[5]);
+  return Math.max(y - yb - q[2] * profU, yb - q[3] * prof - y);
+}
+
 export function cone(bone: number, part: number, a: V3, b: V3, r1: number, r2: number, k: number): Prim {
   const p = blank(bone, part, k);
   p.kind = 1;
@@ -82,6 +121,22 @@ export function cone(bone: number, part: number, a: V3, b: V3, r1: number, r2: n
 
 export function primDist(p: Prim, x: number, y: number, z: number): number {
   let dx = x - p.cx, dy = y - p.cy, dz = z - p.cz;
+  if (p.kind === 2) {
+    const m = p.m, q = p.lens!;
+    if (m) {
+      const lx = m[0] * dx + m[1] * dy + m[2] * dz;
+      const ly = m[3] * dx + m[4] * dy + m[5] * dz;
+      const lz = m[6] * dx + m[7] * dy + m[8] * dz;
+      dx = lx; dy = ly; dz = lz;
+    }
+    // 곡선이 가파른 눈구석 근처에서도 거리가 맞도록 기울기로 나눈다
+    const e = 0.00015;
+    const g = lensField(q, dx, dy);
+    const gx = (lensField(q, dx + e, dy) - lensField(q, dx - e, dy)) / (2 * e);
+    const d2 = g / Math.sqrt(1 + Math.min(gx * gx, 5));
+    const d1 = Math.abs(dz) - q[8];
+    return Math.min(Math.max(d2, d1), 0) + Math.hypot(Math.max(d2, 0), Math.max(d1, 0));
+  }
   if (p.kind === 0) {
     const m = p.m;
     if (m) {
@@ -117,6 +172,9 @@ export function evalSdf(prims: Prim[], n: number, x: number, y: number, z: numbe
   for (let i = 0; i < n; i++) {
     const p = prims[i];
     if (p.sub) {
+      // 멀리 있는 점은 깎이지 않는다 (계산 생략)
+      const sx = x - p.bx, sy = y - p.by, sz = z - p.bz, sr = p.br + p.k + Math.max(0, -d) + 0.004;
+      if (sx * sx + sy * sy + sz * sz > sr * sr * 4) continue;
       const di = -primDist(p, x, y, z);
       const h = Math.max(p.k - Math.abs(d - di), 0) / p.k;
       d = Math.max(d, di) + h * h * p.k * 0.25;

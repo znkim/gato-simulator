@@ -5,12 +5,14 @@ import { buildAnatomy } from './anatomy';
 import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh } from './buildMesh';
 import { applyCoat, createCoatMaterial, type CoatMaterial } from './coatMaterial';
 import { defaultGenome, mulberry32, type Genome } from './genome';
+import { tune } from './tune';
 import { BONE_DEFS, computeJoints, computeProportions, type HeadLayout, type Proportions, type V3 } from './rig';
 
 // 무늬 좌표의 기준이 되는 표준 체형(기본 유전자의 성체)
 const CANON_P = computeProportions(defaultGenome(), 1);
 const CANON_JOINTS = computeJoints(CANON_P);
 // 표준 좌표에서 머리는 '머리 단위'(headScale 1)로 정규화된다
+const CANON_PAWS: [number, number, number, number] = [CANON_JOINTS['frontPaw.L'][0], CANON_JOINTS['frontPaw.L'][2], CANON_JOINTS['hindPaw.L'][0], CANON_JOINTS['hindPaw.L'][2]];
 const CANON_HEAD_C: V3 = [0, CANON_JOINTS.head[1] + 0.01, CANON_JOINTS.head[2] + 0.04];
 
 const EYE_FRAG = /* glsl */ `
@@ -21,7 +23,7 @@ vec3 eyeColor(){
   float r = n.z > 0.0 ? length(n.xy) : 2.0;
   float irisR = 0.9;
   float rr = r / irisR;
-  vec2 pp = n.xy / (vec2(mix(0.07, 0.7, uDilate), 0.72) * irisR);
+  vec2 pp = n.xy / (vec2(mix(0.07, 0.6, uDilate), 0.58) * irisR);
   float pupil = 1.0 - smoothstep(0.9, 1.06, length(pp));
   float ang = atan(n.y, n.x);
   float streak = 0.5 + 0.5*sin(ang*46.0 + sin(ang*9.0)*2.0);
@@ -51,6 +53,8 @@ export class Cat {
   private furGroup = new THREE.Group();
   private shellMats: CoatMaterial[] = [];
   furVisible = true;
+  private furPreview = false;
+  private whiskers: THREE.LineSegments | null = null;
   private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.38 });
 
   constructor(genome: Genome, age = 1) {
@@ -135,7 +139,7 @@ export class Cat {
 
   /** 색/무늬만 갱신 (메시 재생성 없음) */
   updateCoat() {
-    this.coatName = applyCoat(this.material, this.genome, this.age, CANON_HEAD_C, this.proportions.scale);
+    this.coatName = applyCoat(this.material, this.genome, this.age, CANON_HEAD_C, this.proportions.scale, CANON_PAWS);
     const kitten = new THREE.Color('#6f93bd'); // 새끼 고양이의 푸른 눈
     const t = THREE.MathUtils.smoothstep(this.age, 0.08, 0.38);
     [this.genome.eyeColorL, this.genome.eyeColorR].forEach((hex, i) => {
@@ -165,7 +169,7 @@ export class Cat {
     ['eye.L', 'eye.R'].forEach((name, i) => {
       const eye = new THREE.Mesh(geo, this.eyeMats[i]);
       eye.name = name + '.mesh';
-      eye.rotation.y = (i === 0 ? 1 : -1) * 0.16;
+      eye.rotation.y = (i === 0 ? -1 : 1) * tune.gaze; // 바깥으로 돌리면 사시처럼 보인다
       this.bones[name].add(eye);
     });
   }
@@ -188,7 +192,7 @@ export class Cat {
     for (const sgn of [1, -1]) {
       for (let row = 0; row < 3; row++) {
         for (let i = 0; i < 4; i++) {
-          const from = local(sgn * (0.0095 + i * 0.002), -0.0155 - row * 0.003, 0.051 + L.ml - i * 0.0026);
+          const from = local(sgn * (0.0095 + i * 0.002) * tune.muzzleW, -0.0235 - row * 0.003 + tune.muzzleY, 0.051 + L.ml + tune.muzzleZ - i * 0.0026);
           const yaw = 0.95 + i * 0.1 + rnd() * 0.12;
           const pitch = 0.22 - row * 0.2 + (rnd() - 0.5) * 0.1;
           const dir: V3 = [sgn * Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
@@ -196,7 +200,7 @@ export class Cat {
         }
       }
       for (let i = 0; i < 3; i++) {
-        const from = local(sgn * (0.014 + i * 0.004), 0.012 + i * 0.001, 0.031 - i * 0.002);
+        const from = local(sgn * (L.ex - 0.0012 + i * 0.004), L.ey + 0.011 + i * 0.001, L.eyeSurfZ - 0.0068 - i * 0.002);
         const dir: V3 = [sgn * (0.25 + i * 0.2), 0.85, 0.35];
         const dl = Math.hypot(...dir);
         strand(from, [dir[0] / dl, dir[1] / dl, dir[2] / dl], (0.026 + rnd() * 0.008) * hs * s, 0.1);
@@ -206,6 +210,8 @@ export class Cat {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     const lines = new THREE.LineSegments(geo, this.whiskerMat);
     lines.name = 'whiskers';
+    lines.visible = this.furVisible;
+    this.whiskers = lines;
     this.bones.head.add(lines);
   }
 
@@ -213,11 +219,13 @@ export class Cat {
   private buildFur(geo: THREE.BufferGeometry, mesh: THREE.SkinnedMesh, preview: boolean) {
     this.furGroup.clear();
     this.group.add(this.furGroup);
-    const MAX = 26;
+    const MAX = 20;
     while (this.shellMats.length < MAX) {
       this.shellMats.push(createCoatMaterial(this.material.userData.uniforms, 0));
     }
-    const n = preview ? 0 : Math.round(7 + 19 * this.genome.furLength);
+    this.furPreview = preview;
+    // 털을 끄면 셸을 아예 만들지 않는다 (그리는 비용도 없다)
+    const n = preview || !this.furVisible ? 0 : Math.round(6 + 14 * this.genome.furLength);
     for (let i = 1; i <= n; i++) {
       const mat = this.shellMats[i - 1];
       mat.userData.uniforms.uShell.value = i / n;
@@ -233,6 +241,9 @@ export class Cat {
   setFurVisible(v: boolean) {
     this.furVisible = v;
     this.furGroup.visible = v;
+    if (this.whiskers) this.whiskers.visible = v;
+    if (v && this.mesh && !this.furPreview && this.furGroup.children.length === 0) this.buildFur(this.mesh.geometry, this.mesh, false);
+    if (!v) this.furGroup.clear();
   }
 
   private disposeMesh() {

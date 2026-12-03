@@ -3,6 +3,7 @@
 // 모든 나이/체형이 같은 본 이름·계층을 공유하므로 회전 기반 애니메이션을 그대로 재사용할 수 있다.
 
 import type { EarType, Genome } from './genome';
+import { tune } from './tune';
 
 export type V3 = [number, number, number];
 
@@ -96,9 +97,9 @@ export function computeProportions(g: Genome, age: number): Proportions {
   const teen = Math.sin(Math.PI * clamp01(age)) ** 2; // 청소년기: 다리·귀가 먼저 자람
   return {
     scale: lerp(0.36, 1, a) * lerp(0.88, 1.14, g.size),
-    headScale: lerp(1.62, 1.25, a),
+    headScale: lerp(1.62, 1.25, a) * tune.headSize,
     legLength: (lerp(0.88, 1.1, a) + 0.05 * teen) * lerp(0.9, 1.1, g.legLength) * (g.shortLegs ? 0.6 : 1),
-    bodyLength: lerp(0.7, 0.82, a) * lerp(0.93, 1.09, g.bodyLength),
+    bodyLength: lerp(0.7, 0.82, a) * lerp(0.93, 1.09, g.bodyLength) * 1.05 * tune.spineLen, // 1.05: 참고 GLB 와 옆모습을 겹쳐 맞춘 값
     neck: lerp(0.7, 1, a),
     limb: lerp(1.34, 1.1, a) * lerp(0.88, 1.18, g.build),
     girth: lerp(1.08, 1.06, a) * lerp(0.9, 1.13, g.build) * (1 + 0.16 * g.weight * a),
@@ -125,6 +126,8 @@ export interface HeadLayout {
   C: V3; // 두개골 중심
   crx: number; // 두개골 반폭
   ml: number;
+  ex: number; // 눈 중심 x (머리 단위)
+  ey: number; // 눈 중심 y (두개골 중심 기준, 머리 단위)
   eye: V3; // 안구 중심 (왼쪽, +X)
   eyeR: number; // 안구 반지름 (머리 단위)
   eyeSurfZ: number;
@@ -140,23 +143,54 @@ const EY = 0.001;
 export function headLayout(P: Proportions, head: V3): HeadLayout {
   const hs = P.headScale;
   const C: V3 = [0, head[1] + hs * 0.01, head[2] + hs * 0.04];
-  const crx = lerp(0.047, 0.042, P.headShape);
-  const zs = 0.04 * Math.sqrt(1 - (EX / crx) ** 2);
-  const eyeR = 0.0104 * P.eyeSize;
-  const tilt = lerp(0.3, 0.5, P.earSet);
+  const crx = lerp(0.047, 0.042, P.headShape) * tune.headW;
+  const ex = EX * tune.eyeGap;
+  const ey = EY + tune.eyeY;
+  const zs = 0.04 * tune.headL * Math.sqrt(Math.max(0.05, 1 - (ex / crx) ** 2));
+  // 눈 홈을 키우면 눈알도 같이 키워야 빈틈이 안 생긴다
+  const eyeR = 0.012 * P.eyeSize * Math.max(1, tune.eyeW, tune.eyeH);
+  const tilt = lerp(0.26, 0.42, P.earSet) + tune.earTilt;
   const al = Math.hypot(Math.sin(tilt), Math.cos(tilt), 0.1);
+  // 귀 뿌리는 두개골 표면을 따라간다: 머리 폭·높이를 바꿔도 귀가 뜨거나 파묻히지 않게
+  const earX = Math.min((lerp(0.028, 0.034, P.earSet) + tune.earX) * tune.headW, crx * 0.9);
+  const earZ = -0.004;
+  const skullY = 0.04 * tune.headH * Math.sqrt(Math.max(0.02, 1 - (earX / crx) ** 2 - (earZ / (0.04 * tune.headL)) ** 2));
+  const earY = skullY - 0.0067 + tune.earY;
   return {
     hs,
     C,
     crx,
+    ex,
+    ey,
     ml: P.muzzle,
-    eye: [hs * EX, C[1] + hs * EY, C[2] + hs * (zs - eyeR + 0.0002)],
+    // 눈알은 눈 홈 바깥 꼬리까지 채우도록 중심을 살짝 바깥에 둔다
+    eye: [hs * (ex + 0.0005), C[1] + hs * ey, C[2] + hs * (zs - eyeR + tune.eyeDepth - 0.0011 * tune.orbit)], // 안와가 깊어지면 눈알도 같이 들어간다
     eyeR,
     eyeSurfZ: zs,
-    earC: [hs * lerp(0.03, 0.036, P.earSet), C[1] + hs * 0.017, C[2] - hs * 0.004],
-    earH: 0.047 * hs * P.earSize,
-    earRb: 0.0215 * hs * lerp(1, P.earSize, 0.5),
+    earC: [hs * earX, C[1] + hs * earY, C[2] + hs * earZ],
+    earH: 0.05 * hs * P.earSize * tune.earH,
+    earRb: 0.027 * hs * lerp(1, P.earSize, 0.5) * tune.earW,
     earAxis: [Math.sin(tilt) / al, Math.cos(tilt) / al, 0.1 / al],
+  };
+}
+
+/** 눈 홈(아몬드형)의 치수. 머리 단위. anatomy(형상)와 coatMaterial(눈 테두리)이 같이 쓴다 */
+export function eyeShapeParams(P: Proportions) {
+  const es = P.eyeSize;
+  const ew = 0.0078 * es * tune.eyeW;
+  const eh = lerp(0.0079, 0.0064, P.eyeShape) * es * tune.eyeH;
+  const roll = lerp(0.08, 0.3, P.eyeShape) + tune.eyeTilt;
+  return {
+    es, ew, eh, roll,
+    // 눈매 (es 를 곱한 값, 머리 단위): 눈구석 길이만큼 양 끝이 길어지고 뾰족해진다
+    wi: ew + 0.0022 * es * tune.eyeInner,
+    wo: ew + 0.0016 * es * tune.eyeOuter,
+    hu: eh * 0.95 * tune.lidUp,
+    hl: eh * 1.05 * tune.lidLow,
+    pi: 0.5 + 0.3 * Math.min(tune.eyeInner, 1.6),
+    po: 0.5 + 0.3 * Math.min(tune.eyeOuter, 1.6),
+    peak: tune.lidPeak,
+    drop: eh * 0.36 * tune.canthus,
   };
 }
 
@@ -172,14 +206,21 @@ export function computeJoints(P: Proportions): Record<string, V3> {
   const zH = -0.17 * (bl - 1);
 
   J.root = [0, 0, 0];
-  J.hips = [0, 0.25 + lift, -0.16 * bl];
-  J.spine1 = [0, 0.258 + lift, -0.09 * bl];
-  J.spine2 = [0, 0.262 + lift, -0.02 * bl];
-  J.spine3 = [0, 0.262 + lift, 0.05 * bl];
-  J.chest = [0, 0.256 + lift, 0.12 * bl];
-  J.neck1 = [0, 0.25 + lift, 0.185 * bl];
-  J.neck2 = [0, J.neck1[1] + 0.03 * P.neck, J.neck1[2] + 0.011 * P.neck];
-  J.head = [0, J.neck2[1] + 0.03 * P.neck, J.neck2[2] + 0.011 * P.neck];
+  // 척추: 골반 높이 · 가슴 높이 · 등 굽음을 조정값으로 얹는다
+  const hy = tune.hipY, cy = tune.chestY, ar = tune.spineArch;
+  J.hips = [0, 0.25 + lift + hy, -0.16 * bl];
+  J.spine1 = [0, 0.258 + lift + hy * 0.7 + cy * 0.1 + ar * 0.6, -0.09 * bl];
+  J.spine2 = [0, 0.262 + lift + hy * 0.4 + cy * 0.4 + ar, -0.02 * bl];
+  J.spine3 = [0, 0.262 + lift + hy * 0.1 + cy * 0.7 + ar * 0.6, 0.05 * bl];
+  J.chest = [0, 0.256 + lift + cy, 0.12 * bl];
+  // 목(경추): 밑동 위치, 마디 길이, 각도
+  J.neck1 = [0, 0.25 + lift + cy + tune.neckBaseY, 0.185 * bl + tune.neckBaseZ];
+  // 참고 GLB 와 겹쳐 맞춘 기본값: 목은 곧추서지 않고 앞으로 약 40도 기울어 머리가 앞발보다 앞에 온다
+  const nLen = 0.0415 * P.neck * tune.neckLen;
+  const nAng = 0.72 - tune.neckTilt;
+  const ny = Math.sin(nAng) * nLen, nz = Math.cos(nAng) * nLen;
+  J.neck2 = [0, J.neck1[1] + ny, J.neck1[2] + nz];
+  J.head = [0, J.neck2[1] + ny + tune.headY, J.neck2[2] + nz + tune.headZ];
 
   const L = headLayout(P, J.head);
   J.jaw = [0, L.C[1] - L.hs * 0.022, L.C[2] - L.hs * 0.005];

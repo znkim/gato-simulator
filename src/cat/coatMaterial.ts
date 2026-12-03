@@ -3,9 +3,19 @@
 
 import * as THREE from 'three';
 import { coatColors, type Genome } from './genome';
+import { tune } from './tune';
 
 const COMMON = /* glsl */ `
 uniform vec3 uHeadC;
+uniform vec2 uEyeC; // 눈 중심 (머리 단위)
+uniform vec3 uMuz; // 주둥이 높이 오프셋, 코 크기 배율, 주둥이 폭 배율
+uniform vec3 uNose; // 코 높이 오프셋, 코 폭 배율, 둥글기(0 역삼각형 .. 1 타원)
+uniform vec4 uNoseT; // T자 정도, 윗막대 말림, 윗막대 두께, 기둥 폭
+uniform vec4 uMouth; // 인중 길이, 입 폭, 입선 처짐, 입꼬리
+uniform vec4 uMouth2; // 인중 굵기, 인중 벌어짐, 선 굵기, 선 진하기
+uniform vec3 uRing; // 눈 주위 밝은 털: 넓이, 퍼짐, 밝기
+uniform float uNoseLen; // 코 아래로 길이 배율
+uniform float uLiner, uLinerW; // 눈 테두리 진하기, 두께(머리 단위)
 uniform float uShell, uFurFreq;
 varying float vFurLen;
 uniform vec3 uGround, uMark, uGround2, uMark2, uNoseCol, uPadCol, uEarCol, uSeed;
@@ -13,6 +23,10 @@ uniform float uPattern, uContrast, uContrast2, uTortie, uTortieScale, uWhite, uP
 varying vec3 vCanon;
 varying vec4 vPartA;
 varying vec4 vPartB;
+float gNose = 0.0; // 코의 분홍 부분 (털 셸을 지우고 윤기를 내는 데 쓴다)
+float gPad = 0.0; // 발바닥 젤리
+uniform vec4 uPaw; // 기준 좌표의 앞발 (x, z), 뒷발 (x, z)
+float padEll(vec2 d, vec2 c, vec2 r){ return length((d - c) / r); }
 
 float h13(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float vnoise(vec3 x){
@@ -63,9 +77,11 @@ vec3 catCoat(){
   // --- 바탕색 + 배 쪽 밝기 ---
   float under = torsoW * (1.0 - smoothstep(0.17, 0.215, p.y)) + headW * (1.0 - smoothstep(-0.046, -0.026, hy)) + legW * 0.35;
   // 눈 주위의 밝은 테두리 털
-  float eyeRing = headW * (1.0 - smoothstep(0.011, 0.019, length(vec2(abs(p.x) - 0.0152, (hy - 0.001)*1.25)))) * smoothstep(0.015, 0.03, hz);
-  under = clamp(under + 0.8*eyeRing, 0.0, 1.0);
-  stripe *= 1.0 - 0.8*eyeRing;
+  float rr0 = 0.015 * uRing.x, rrw = 0.004 * uRing.y;
+  float eyeRing = headW * (1.0 - smoothstep(rr0 - rrw, rr0 + rrw, length(vec2(abs(p.x) - uEyeC.x, (hy - uEyeC.y)*1.25)))) * smoothstep(0.015, 0.03, hz);
+  float ringK = clamp(0.8*uRing.z, 0.0, 1.0);
+  under = clamp(under + ringK*eyeRing, 0.0, 1.0);
+  stripe *= 1.0 - ringK*eyeRing;
   vec3 c1 = mix(uGround, uMark, stripe*uContrast);
   c1 = mix(c1, mix(uGround, vec3(1.0), 0.5), under*uCounter*(1.0 - 0.6*stripe*uContrast));
   vec3 c2 = mix(uGround2, uMark2, stripe*uContrast2);
@@ -101,21 +117,56 @@ vec3 catCoat(){
 
   // --- 피부: 코, 발바닥 젤리, 귀 안쪽, 눈가 ---
   vec3 pink = vec3(0.72, 0.36, 0.36);
-  // 코: 역삼각형 (위가 넓고 아래가 뾰족)
-  float ny = (hy + 0.0162) / 0.0082;
-  float tri = smoothstep(0.0, 0.14, ny) * (1.0 - smoothstep(0.9, 1.04, ny)) * (1.0 - smoothstep(0.0062*ny - 0.0005, 0.0062*ny + 0.0005, abs(p.x)));
-  float noseMask = tri * headW * smoothstep(0.028, 0.036, hz);
+  // 코: 분홍 부분의 그림 모양. 꽉 찬 역삼각형/타원에서 T자(윗막대 + 가운데 기둥)까지
+  float hm = hy - uMuz.x; // 주둥이를 옮기면 코·입선도 따라간다
+  // 윗변은 고정하고 아래로 늘어난다
+  float nH = 0.0082 * uMuz.y * uNoseLen;
+  float nTop = uNose.x - 0.0198 + 0.0038*uMuz.y;
+  float nb = nTop - nH + 0.0008; // 코 아래 끝 (인중이 시작하는 곳)
+  float ny = (hm - (nTop - nH)) / nH;
+  float nyc = clamp(ny, 0.0, 1.0);
+  float nW = 0.0068 * uMuz.y * uNose.y; // 코 반폭
+  float nu = abs(p.x) / nW; // 0 가운데 .. 1 코 가장자리
+  // 꽉 찬 모양의 반폭: 역삼각형(아래로 갈수록 좁음)과 타원 사이
+  float fullHW = mix(nyc, 0.97*sqrt(max(0.0, 1.0 - (2.0*nyc - 1.0)*(2.0*nyc - 1.0))), uNose.z);
+  // T자의 기둥: 아래로 갈수록 가늘다
+  float stemHW = uNoseT.w * (0.14 + 0.3*nyc);
+  float bodyHW = mix(fullHW, stemHW, uNoseT.x);
+  // 윗변: 양끝이 아래로 말린다
+  float topY = 1.0 - 0.6*uNoseT.y*nu*nu;
+  float below = 1.0 - smoothstep(topY - 0.06, topY + 0.08, ny);
+  float body = smoothstep(0.0, 0.14, ny) * (1.0 - smoothstep(bodyHW - 0.07, bodyHW + 0.07, nu));
+  // 윗막대: 윗변을 따라가는 띠. 끝으로 갈수록 얇아진다
+  float barT = 0.36 * uNoseT.z * (1.0 - 0.45*nu*nu);
+  float bar = smoothstep(topY - barT - 0.07, topY - barT + 0.07, ny) * (1.0 - smoothstep(0.93, 1.05, nu)) * smoothstep(0.0, 0.2, uNoseT.x);
+  float tri = max(body, bar) * below;
+  float upperW = headW * (1.0 - vPartB.z); // 아래턱 덩어리에는 코·인중을 그리지 않는다
+  float noseMask = tri * upperW * smoothstep(0.028, 0.036, hz);
+  gNose = noseMask;
   coat = mix(coat, mix(uNoseCol, pink, white*0.35), noseMask);
-  float pad = pawW * (1.0 - smoothstep(0.0022, 0.0042, p.y));
+  // 발바닥 젤리: 가운데 큰 젤리 하나와 발가락 젤리 넷. 번지는 그라데이션이 아니라 또렷한 모양으로 그린다
+  vec2 pawC = p.z > 0.0 ? uPaw.xy : uPaw.zw;
+  vec2 pd = vec2(abs(p.x) - pawC.x, p.z - pawC.y);
+  float padE = padEll(pd, vec2(0.0, 0.0115), vec2(0.0088, 0.0066));
+  padE = min(padE, padEll(pd, vec2(0.0, 0.0165), vec2(0.0052, 0.0045))); // 큰 젤리 앞쪽 볼록
+  padE = min(padE, min(padEll(pd, vec2(-0.0122, 0.0292), vec2(0.0037, 0.0049)), padEll(pd, vec2(0.0122, 0.0292), vec2(0.0037, 0.0049))));
+  padE = min(padE, min(padEll(pd, vec2(-0.0042, 0.0348), vec2(0.0037, 0.0049)), padEll(pd, vec2(0.0042, 0.0348), vec2(0.0037, 0.0049))));
+  float pad = pawW * (1.0 - smoothstep(0.9, 1.0, padE)) * (1.0 - smoothstep(0.0065, 0.0085, p.y));
+  gPad = pad;
   coat = mix(coat, mix(uPadCol, pink, white*0.9), pad);
   coat = mix(coat, mix(uEarCol, coat, 0.25), vPartB.y*0.9);
-  coat = mix(coat, mix(uMark*0.25, vec3(0.25, 0.12, 0.11), white), vPartB.w*0.92);
-  // 입선과 인중
-  float mx = abs(p.x);
-  float ym = -0.0243 - 0.003*sin(3.14159*clamp(mx/0.012, 0.0, 1.0));
-  float mouth = (1.0 - smoothstep(0.0005, 0.0013, abs(hy - ym))) * (1.0 - smoothstep(0.0095, 0.0125, mx));
-  float phil = (1.0 - smoothstep(0.0004, 0.001, mx)) * smoothstep(-0.0255, -0.0235, hy) * (1.0 - smoothstep(-0.016, -0.0145, hy));
-  coat = mix(coat, coat*0.22, max(mouth, phil) * headW * smoothstep(0.018, 0.028, hz) * 0.85);
+  // 눈 바로 옆의 어두운 테두리(아이라인): 실제 눈 구멍 가장자리까지의 거리(정점에 저장됨)로 그린다
+  float eyeDist = (1.0 - vPartB.w) * 0.006; // 머리 단위
+  float liner = (1.0 - smoothstep(0.45*uLinerW, uLinerW, eyeDist)) * step(0.001, vPartB.w);
+  coat = mix(coat, mix(uMark*0.12, vec3(0.045, 0.035, 0.035), 0.6), clamp(liner * uLiner, 0.0, 1.0));
+  // 눈 구멍 안쪽 벽은 항상 어둡다
+  coat = mix(coat, vec3(0.05, 0.035, 0.035), smoothstep(0.985, 1.0, vPartB.w) * 0.9);
+  // 인중: 코 밑에서 윗입술 갈라진 곳까지. 입 자체는 형상(윗입술·아랫입)으로 만들고 여기서는 그리지 않는다
+  float my0 = -0.0242 - 0.0076*uMouth.x; // 윗입술 갈라진 곳의 높이
+  float pt = clamp((nb - hm) / max(0.0005, nb - my0), 0.0, 1.0);
+  float pw = uMouth2.x * (1.0 + 2.5*uMouth2.y*pt*pt);
+  float phil = (1.0 - smoothstep(0.0004*pw, 0.001*pw, abs(p.x))) * smoothstep(my0 - 0.0017, my0 + 0.0003, hm) * (1.0 - smoothstep(nb - 0.0006, nb + 0.0009, hm));
+  coat = mix(coat, coat*0.22, phil * upperW * smoothstep(0.018, 0.028, hz) * clamp(0.6*uMouth2.w, 0.0, 1.0));
   return coat;
 }
 `;
@@ -131,8 +182,8 @@ const SHELL_FRAG = /* glsl */ `{
    float rnd = h13(floor(fp));
    float rad = length(fract(fp) - 0.5);
    if (rnd < uShell * uShell * 0.78 || rad > 0.68 * (1.0 - 0.62 * uShell)) discard;
-   diffuseColor.rgb *= mix(0.62, 1.06, uShell);
  }`;
+const SHELL_TINT = /* glsl */ `if (gNose > 0.4 || gPad > 0.4) discard; diffuseColor.rgb *= mix(0.62, 1.06, uShell);`;
 const BASE_FRAG = /* glsl */ `diffuseColor.rgb *= mix(1.0, 0.7, smoothstep(0.004, 0.02, vFurLen));`;
 
 const FUR_VERT = /* glsl */ `
@@ -148,7 +199,8 @@ float furLength(){
   float ruff = smoothstep(0.012, -0.03, hz) + 0.6*smoothstep(0.018, 0.04, abs(aCanon.x))*(1.0 - smoothstep(-0.012, 0.012, hy));
   float l = torsoW + tailW*1.25 + legW*mix(0.22, 0.9, upper) + pawW*0.12 + headW*(0.14 + 0.7*clamp(ruff, 0.0, 1.0));
   l *= 1.0 - 0.88*aPartB.x;
-  l *= (1.0 - aPartB.y) * (1.0 - smoothstep(0.2, 0.5, aPartB.z)) * (1.0 - aPartB.w);
+  // 코 덩어리 전체가 아니라 분홍으로 칠해진 부분만 털이 없다 (프래그먼트에서 지운다)
+  l *= (1.0 - aPartB.y) * (1.0 - smoothstep(0.55, 0.95, aPartB.w)); // 눈 가장자리로 갈수록 털이 짧아진다
   return uFurLen * l;
 }`;
 
@@ -173,9 +225,20 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
     uMark2: { value: new THREE.Color() },
     uNoseCol: { value: new THREE.Color() },
     uPadCol: { value: new THREE.Color() },
+    uPaw: { value: new THREE.Vector4(0.04, 0.14, 0.045, -0.2) },
     uEarCol: { value: new THREE.Color() },
     uSeed: { value: new THREE.Vector3() },
     uHeadC: { value: new THREE.Vector3() },
+    uEyeC: { value: new THREE.Vector2(0.0152, 0.001) },
+    uMuz: { value: new THREE.Vector3(0, 1, 1) },
+    uNose: { value: new THREE.Vector3(0, 1, 0) },
+    uNoseT: { value: new THREE.Vector4(0, 0.3, 1, 1) },
+    uMouth: { value: new THREE.Vector4(1, 1, 1, 0) },
+    uMouth2: { value: new THREE.Vector4(1, 0, 1, 1) },
+    uRing: { value: new THREE.Vector3(1, 1, 1) },
+    uNoseLen: { value: 1 },
+    uLiner: { value: 1 },
+    uLinerW: { value: 0.0012 },
     uPattern: { value: 0 },
     uContrast: { value: 1 },
     uContrast2: { value: 1 },
@@ -198,17 +261,18 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n vCanon = aCanon; vPartA = aPartA; vPartB = aPartB; vFurLen = furLength(); transformed += (normal * uShell + vec3(0.0, -0.45, -0.35) * uShell * uShell) * (vFurLen * uScale);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${COMMON}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n diffuseColor.rgb = catCoat(); ${isShell ? SHELL_FRAG : BASE_FRAG}`)
+      // 셸은 가닥이 아닌 픽셀을 먼저 버려서 무늬 계산(fbm 여러 번)을 건너뛴다
+      .replace('#include <color_fragment>', `#include <color_fragment>\n ${isShell ? SHELL_FRAG : ''} diffuseColor.rgb = catCoat(); ${isShell ? SHELL_TINT : BASE_FRAG}`)
       .replace(
         '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.38, max(smoothstep(0.35, 0.6, vPartB.z), vPartB.w));`,
+        `#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.38, max(max(gNose, gPad), smoothstep(0.93, 1.0, vPartB.w)));`,
       );
   };
-  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v1' : 'cat-coat-v1');
+  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v9' : 'cat-coat-v9');
   return mat;
 }
 
-export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [number, number, number], scale: number): string {
+export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [number, number, number], scale: number, paws?: [number, number, number, number]): string {
   const c = coatColors(g);
   const u = mat.userData.uniforms;
   (u.uHeadC.value as THREE.Vector3).set(headC[0], headC[1], headC[2]);
@@ -218,6 +282,7 @@ export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [num
   (u.uMark2.value as THREE.Color).set(c.mark2);
   (u.uNoseCol.value as THREE.Color).set(c.nose);
   (u.uPadCol.value as THREE.Color).set(c.pad);
+  if (paws) (u.uPaw.value as THREE.Vector4).set(paws[0], paws[1], paws[2], paws[3]);
   (u.uEarCol.value as THREE.Color).set(c.earInner);
   const s = g.patternSeed;
   (u.uSeed.value as THREE.Vector3).set((s % 97) * 0.731, (s % 89) * 0.577, (s % 83) * 0.419);
@@ -236,6 +301,16 @@ export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [num
   u.uFurLen.value = (0.0035 + 0.036 * g.furLength * g.furLength) * (0.6 + 0.4 * a) + 0.004 * (1 - a);
   u.uFurFreq.value = 1250 - 500 * g.furLength;
   u.uScale.value = scale;
+  (u.uEyeC.value as THREE.Vector2).set(0.0152 * tune.eyeGap, 0.001 + tune.eyeY);
+  (u.uMuz.value as THREE.Vector3).set(tune.muzzleY, tune.noseSize, tune.muzzleW);
+  (u.uNose.value as THREE.Vector3).set(tune.noseY, tune.noseW, tune.noseRound);
+  (u.uNoseT.value as THREE.Vector4).set(tune.noseT, tune.noseCurl, tune.noseBar, tune.noseStem);
+  (u.uMouth.value as THREE.Vector4).set(tune.philLen + tune.lipDrop / 0.0076, 1, 1, 0);
+  (u.uMouth2.value as THREE.Vector4).set(tune.philW, tune.philFlare, 1, tune.mouthDark);
+  u.uNoseLen.value = tune.noseLen;
+  u.uLinerW.value = 0.0009 * tune.linerW; // 눈꺼풀 가장자리(드러난 눈 둘레)에만 붙는 가는 선
+  u.uLiner.value = tune.linerDark;
+  (u.uRing.value as THREE.Vector3).set(tune.ringSize, tune.ringSoft, tune.ringAmt);
   u.uTick.value = c.pattern === 3 && c.contrast > 0.5 ? 0.28 : 0;
   mat.sheenColor.set(c.ground).lerp(new THREE.Color(1, 1, 1), 0.5);
   mat.sheen = 0.45 + 0.4 * g.furLength;

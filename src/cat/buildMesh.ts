@@ -13,7 +13,7 @@ export interface CatMeshData {
   skinWeight: Float32Array;
   canon: Float32Array; // 무늬용 표준 체형 좌표 (성장/체형과 무관하게 고정)
   partA: Float32Array; // (다리, 꼬리, 머리, 발)
-  partB: Float32Array; // (귀, 귀 안쪽, 코, 눈가)
+  partB: Float32Array; // (귀, 귀 안쪽, 아래턱 덩어리 표시, 눈 구멍까지의 거리 1..0)
   buildMs: number;
 }
 
@@ -62,8 +62,13 @@ export function buildCatMesh(
   q: Quality,
 ): CatMeshData {
   const t0 = performance.now();
-  const prims = anat.prims;
+  const b = new Builder();
+  const pos = b.pos;
+  const hs = anat.head.hs;
+  // 프리미티브 묶음 하나를 닫힌 표면 하나로 만든다. 묶음끼리는 합쳐지지 않고 따로 떨어진 폴리곤이 된다
+  const addSurface = (prims: Prim[], q: Quality, jawFlag: number, other: Prim[]) => {
   const nPrims = prims.length;
+  const v0 = b.count;
 
   // ---- 격자 범위 (머리 주변은 촘촘하게) ----
   let maxX = 0, minY = 1e9, maxY = -1e9, minZ = 1e9, maxZ = -1e9;
@@ -117,8 +122,6 @@ export function buildCatMesh(
   // ---- surface nets ----
   const cnx = nx - 1, cny = ny - 1, cnz = nz - 1;
   const cellVert = new Int32Array(cnx * cny * cnz).fill(-1);
-  const b = new Builder();
-  const pos = b.pos;
   const v = new Float64Array(8);
   for (let k = 0; k < cnz; k++) {
     for (let j = 0; j < cny; j++) {
@@ -179,19 +182,29 @@ export function buildCatMesh(
   const parts = new Float64Array(4);
   const SIGMA = 0.006;
   const eps = 0.0007;
-  let nosePrim: Prim | null = null, eyePrim: Prim | null = null;
+  const NK = 0.007 * hs; // 묶음 사이 노멀을 섞는 폭
+  const eyePrims: Prim[] = [];
   for (const p of prims) {
-    if (p.tag === 'nose') nosePrim = p;
-    if (p.tag === 'eye') eyePrim = p;
+    // 눈 홈과 입 골은 안쪽을 어둡게 칠하고 털을 없앤다 (같은 마스크를 쓴다)
+    if (p.tag === 'eye') eyePrims.push(p);
   }
-  const hs = anat.head.hs;
-  for (let vi = 0; vi < nBody; vi++) {
+  for (let vi = v0; vi < nBody; vi++) {
     const x = pos[vi * 3], y = pos[vi * 3 + 1], z = pos[vi * 3 + 2];
     const ax = Math.abs(x);
     // 노멀 = SDF 기울기
-    let gx = evalSdf(prims, nPrims, ax + eps, y, z) - evalSdf(prims, nPrims, Math.max(0, ax - eps), y, z);
-    const gy = evalSdf(prims, nPrims, ax, y + eps, z) - evalSdf(prims, nPrims, ax, y - eps, z);
-    const gz = evalSdf(prims, nPrims, ax, y, z + eps) - evalSdf(prims, nPrims, ax, y, z - eps);
+    // 다른 묶음(머리 ↔ 아래턱)과 맞닿는 곳에서는 두 표면을 매끈하게 합친 필드의 기울기를 쓴다.
+    // 폴리곤은 떨어져 있어도 명암이 이어져서 경계가 따로 논 것처럼 보이지 않는다
+    const near = other.length > 0 && Math.abs(evalSdf(other, other.length, ax, y, z)) < NK * 2;
+    const f = near
+      ? (px: number, py: number, pz: number) => {
+          const a = evalSdf(prims, nPrims, px, py, pz), c = evalSdf(other, other.length, px, py, pz);
+          const h = Math.max(NK - Math.abs(a - c), 0) / NK;
+          return Math.min(a, c) - h * h * NK * 0.25;
+        }
+      : (px: number, py: number, pz: number) => evalSdf(prims, nPrims, px, py, pz);
+    let gx = f(ax + eps, y, z) - f(Math.max(0, ax - eps), y, z);
+    const gy = f(ax, y + eps, z) - f(ax, y - eps, z);
+    const gz = f(ax, y, z + eps) - f(ax, y, z - eps);
     if (ax < eps) gx *= ax / eps; // 중심선에서는 좌우 성분이 0
     if (x < 0) gx = -gx;
     const gl = Math.hypot(gx, gy, gz) || 1;
@@ -232,10 +245,17 @@ export function buildCatMesh(
     }
     pushTop4(b, acc);
     b.pa.push(parts[0] / total, parts[1] / total, parts[2] / total, parts[3] / total);
-    const nose = nosePrim ? 1 - smooth((primDist(nosePrim, ax, y, z) - 0.0006 * hs) / (0.0016 * hs)) : 0;
-    const rim = eyePrim ? 1 - smooth((Math.abs(primDist(eyePrim, ax, y, z)) - 0.0006 * hs) / (0.0015 * hs)) : 0;
-    b.pb.push(0, 0, nose, rim);
+    let de = 1e9;
+    for (const p of eyePrims) de = Math.min(de, primDist(p, ax, y, z));
+    // 눈 구멍 가장자리까지의 거리를 0..1 로 저장한다 (1 = 구멍 안/가장자리, 0 = 6mm 이상 떨어짐). 테두리 두께는 셰이더에서 정한다
+    const rim = Math.min(1, Math.max(0, 1 - de / (0.006 * hs)));
+    b.pb.push(0, 0, jawFlag, rim);
   }
+
+  };
+  addSurface(anat.prims, q, 0, anat.lip);
+  // 아랫입은 작고 모양이 중요해서 더 촘촘한 격자로 만든다
+  if (anat.lip.length) addSurface(anat.lip, { coarse: q.fine * 0.7, fine: q.fine * 0.7 }, 1, anat.prims);
 
   // ---- 귀 ----
   buildEar(b, anat, P, 1);
@@ -329,7 +349,9 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
     for (let i = 0; i <= NU; i++) {
       const th = lerp(-thMax, thMax, i / NU);
       const co = -Math.cos(th) * 0.62 * rb * w, si = Math.sin(th) * rb * w;
-      const up = H * vv - 0.012 * hs;
+      // 바깥쪽(th > 0) 밑동은 머리 옆면을 타고 더 내려가 붙는다 (끝이 공중에 뜨지 않게)
+      const so = Math.max(0, Math.sin(th));
+      const up = H * vv - (0.012 + 0.016 * so * so * (1 - vv) * (1 - vv)) * hs;
       let p: V3 = [
         c[0] + A[0] * up + O[0] * co + S[0] * si,
         c[1] + A[1] * up + O[1] * co + S[1] * si,
