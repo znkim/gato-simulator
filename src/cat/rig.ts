@@ -153,7 +153,7 @@ export function headLayout(P: Proportions, head: V3): HeadLayout {
   const al = Math.hypot(Math.sin(tilt), Math.cos(tilt), 0.1);
   // 귀 뿌리는 두개골 표면을 따라간다: 머리 폭·높이를 바꿔도 귀가 뜨거나 파묻히지 않게
   const earX = Math.min((lerp(0.028, 0.034, P.earSet) + tune.earX) * tune.headW, crx * 0.9);
-  const earZ = -0.004;
+  const earZ = -0.004 + tune.earZ;
   const skullY = 0.04 * tune.headH * Math.sqrt(Math.max(0.02, 1 - (earX / crx) ** 2 - (earZ / (0.04 * tune.headL)) ** 2));
   const earY = skullY - 0.0067 + tune.earY;
   return {
@@ -214,10 +214,10 @@ export function computeJoints(P: Proportions): Record<string, V3> {
   J.spine3 = [0, 0.262 + lift + hy * 0.1 + cy * 0.7 + ar * 0.6, 0.05 * bl];
   J.chest = [0, 0.256 + lift + cy, 0.12 * bl];
   // 목(경추): 밑동 위치, 마디 길이, 각도
-  J.neck1 = [0, 0.25 + lift + cy + tune.neckBaseY, 0.185 * bl + tune.neckBaseZ];
-  // 참고 GLB 와 겹쳐 맞춘 기본값: 목은 곧추서지 않고 앞으로 약 40도 기울어 머리가 앞발보다 앞에 온다
-  const nLen = 0.0415 * P.neck * tune.neckLen;
-  const nAng = 0.72 - tune.neckTilt;
+  J.neck1 = [0, 0.25 + lift + cy + tune.neckBaseY, 0.174 * bl + tune.neckBaseZ];
+  // 목이 길고 앞으로 빠지면 거북목처럼 보인다 (2026-12-04 사용자 지적). 마디를 짧게 하고 밑동을 뒤로 당겨 머리가 어깨 위쪽에 얹히게 한다
+  const nLen = 0.03 * P.neck * tune.neckLen;
+  const nAng = 0.66 - tune.neckTilt;
   const ny = Math.sin(nAng) * nLen, nz = Math.cos(nAng) * nLen;
   J.neck2 = [0, J.neck1[1] + ny, J.neck1[2] + nz];
   J.head = [0, J.neck2[1] + ny + tune.headY, J.neck2[2] + nz + tune.headZ];

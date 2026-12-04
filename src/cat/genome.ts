@@ -30,6 +30,10 @@ export interface Genome {
   tailThickness: number;
   // 털
   furLength: number; // 0 단모 .. 1 장모
+  // 장모일 때 부위별로 털이 더 긴 정도 (0 없음 .. 0.5 보통 .. 1 풍성)
+  furRuff: number; // 목·볼 갈기, 가슴 털
+  furTail: number; // 꼬리 술
+  furBelly: number; // 배·뒷다리(바지) 털
   // 모색 유전자 (실제 고양이 유전학을 단순화)
   eumelanin: Eumelanin;
   dilute: boolean;
@@ -38,9 +42,21 @@ export interface Genome {
   tabby: TabbyPattern;
   silver: boolean;
   white: number; // 흰색 얼룩 분포 0..1 (1 = 올화이트)
+  // 흰색이 부위별로 퍼지는 정도 (0 안 퍼짐 .. 0.5 보통 .. 1 많이)
+  whiteMuzzle: number; // 주둥이·턱
+  whiteBlaze: number; // 콧등에서 이마로 올라가는 줄
+  whiteChest: number; // 가슴
+  whiteThroat: number; // 목 앞쪽: 턱에서 가슴까지 흰색을 잇는다 (턱시도의 앞가슴 줄)
+  whiteLegs: number; // 발·다리·배
+  whiteNoise: number; // 경계의 불규칙함 (0 매끈 .. 1 얼룩덜룩)
+  // 털색 직접 지정. 빈 문자열이면 유전자를 따른다
+  groundColor: string; // 바탕색
+  markColor: string; // 무늬색 (단색 고양이는 이 색이 몸 색이다)
+  markStrength: number; // 무늬 진하기 (0 안 보임 .. 0.5 보통 .. 1 진함)
   colorpoint: boolean;
   eyeColorL: string;
   eyeColorR: string;
+  noseColor: string; // 코 색을 직접 정한다. 빈 문자열이면 털색 유전자를 따른다
   patternSeed: number;
 }
 
@@ -64,28 +80,41 @@ export function defaultGenome(): Genome {
     shortLegs: false,
     build: 0.6,
     weight: 0.45,
-    headShape: 0.4,
-    muzzle: 0.5,
-    cheeks: 0.4,
-    eyeSize: 0.5,
-    eyeShape: 0.5,
+    headShape: 0.6,
+    muzzle: 0.43,
+    cheeks: 0,
+    eyeSize: 0.32,
+    eyeShape: 0.23,
     eyeOpen: 0.72,
     earSize: 0.5,
     earSet: 0.5,
     earType: 'straight',
     tailLength: 0.9,
     tailThickness: 0.5,
-    furLength: 0.1,
+    furLength: 0.36,
+    furRuff: 0.38,
+    furTail: 0.46,
+    furBelly: 0.54,
     eumelanin: 'black',
     dilute: false,
     orange: 'none',
     agouti: true,
     tabby: 'mackerel',
     silver: false,
-    white: 0.4,
+    white: 1, // 처음 화면은 흰 고양이 (형태를 보기 좋다)
+    whiteMuzzle: 0.5,
+    whiteBlaze: 0.5,
+    whiteChest: 0.5,
+    whiteThroat: 0.5,
+    whiteLegs: 0.5,
+    whiteNoise: 0.5,
+    groundColor: '',
+    markColor: '',
+    markStrength: 0.4,
     colorpoint: false,
     eyeColorL: '#8f9a55',
     eyeColorR: '#8f9a55',
+    noseColor: '',
     patternSeed: 1,
   };
 }
@@ -124,11 +153,15 @@ export function randomGenome(seed: number): Genome {
   g.eyeOpen = 0.4 + 0.55 * r();
   g.earSize = mid();
   g.earSet = mid();
-  g.earType = pick<EarType>([['straight', 93], ['fold', 4], ['curl', 3]]);
+  g.earType = pick<EarType>([['straight', 89], ['fold', 8], ['curl', 3]]); // 앞으로 접힌 귀(폴드)가 뒤로 말린 귀(컬)보다 흔하다
   g.tailLength = r() < 0.05 ? r() * 0.25 : 0.7 + r() * 0.3;
   g.tailThickness = mid();
   const furClass = r();
   g.furLength = furClass < 0.65 ? r() * 0.2 : furClass < 0.85 ? 0.4 + r() * 0.2 : 0.8 + r() * 0.2;
+
+  g.furRuff = r();
+  g.furTail = r();
+  g.furBelly = r();
 
   g.eumelanin = pick<Eumelanin>([['black', 80], ['chocolate', 12], ['cinnamon', 8]]);
   g.dilute = r() < 0.25;
@@ -139,6 +172,12 @@ export function randomGenome(seed: number): Genome {
   const w = r();
   g.white = w < 0.4 ? 0 : w > 0.97 ? 1 : Math.pow(r(), 1.3) * 0.9;
   g.colorpoint = r() < 0.08;
+  g.whiteMuzzle = 0.3 + 0.5 * r();
+  g.whiteBlaze = r();
+  g.whiteChest = 0.3 + 0.5 * r();
+  g.whiteThroat = 0.3 + 0.6 * r();
+  g.whiteLegs = 0.3 + 0.5 * r();
+  g.whiteNoise = 0.2 + 0.6 * r();
 
   let eye = EYE_COLORS[Math.floor(r() * EYE_COLORS.length)];
   if (g.colorpoint) eye = EYE_BLUE;
@@ -239,5 +278,13 @@ export function coatColors(g: Genome): CoatColors {
     c.pad = '#dfa0a0';
     c.earInner = '#e6b3aa';
   }
+  if (g.noseColor) c.nose = g.noseColor;
+  // 직접 고른 털색. 단색(무늬 없음)은 무늬색이 몸 전체 색이므로 바탕도 같이 바꾼다
+  if (g.markColor) {
+    c.mark = g.markColor;
+    if (!g.agouti && g.orange !== 'orange' && !g.groundColor) c.ground = g.markColor;
+  }
+  if (g.groundColor) c.ground = g.groundColor;
+  if (g.agouti || g.orange === 'orange') c.contrast = Math.min(1, c.contrast * 2 * g.markStrength);
   return c;
 }

@@ -108,14 +108,14 @@ function poseLoaf(cat: Cat) {
       const sg = sd === '.L' ? 1 : -1;
       // 팔꿈치를 뒤로 빼서 바닥에 대고, 아래팔은 바닥에 눕혀 가슴 앞으로 조금 내민다
       b['scapula' + sd].rotation.x = -chestW * 0.5;
-      b['upperArm' + sd].rotation.x = 0.42 - chestW * 0.5;
+      b['upperArm' + sd].rotation.x = 0.8 - chestW * 0.5; // 팔꿈치를 뒤로 많이 빼야 앞발이 길게 뻗지 않고 가슴 밑에 모인다
       b['forearm' + sd].rotation.set(0, 0, 0);
       b['carpus' + sd].rotation.set(0, 0, 0);
       b['frontPaw' + sd].rotation.set(0, 0, 0);
-      aim(cat, 'forearm' + sd, 'carpus' + sd, -sg * 0.3, 0, 1);
-      // 손목을 안쪽으로 말아 두 발이 가슴 앞에서 마주 본다
-      aim(cat, 'carpus' + sd, 'frontPaw' + sd, -sg * 1, -0.1, 0.35);
-      aim(cat, 'frontPaw' + sd, null, -sg * 1, -0.15, -0.1); // 발끝은 서로를 향한다
+      // 두 앞발은 교차하지 않고 가슴 앞에 나란히 모은다 (2026-12-04 사용자 지적): 아래팔만 살짝 안쪽으로 모으고 손목·발은 정면을 본다
+      aim(cat, 'forearm' + sd, 'carpus' + sd, -sg * 0.1, 0, 1);
+      aim(cat, 'carpus' + sd, 'frontPaw' + sd, 0, -0.08, 1);
+      aim(cat, 'frontPaw' + sd, null, 0, -0.1, 1);
     }
     // 목을 세워 머리를 몸 쪽으로 당긴다
     b.neck1.rotation.x = -0.4 - chestW * 0.6;
@@ -153,30 +153,51 @@ function poseGroom(cat: Cat, lick: number) {
   b.head.rotation.y = -0.18;
   b.head.rotation.z = 0.1;
   b.jaw.rotation.x = 0.1 + 0.08 * lick;
+  cat.setTongue(0.3 + 0.7 * lick); // 혀를 내밀어 발을 핥는다
   // 오른 앞발: 손목은 접고, 발이 입 바로 앞·아래에 오도록 어깨와 팔꿈치 각도를 찾는다 (얼굴을 뚫지 않게 거리를 둔다)
   b['scapula.R'].rotation.x += -0.2;
   b['upperArm.R'].rotation.z = 0.2;
   b['carpus.R'].rotation.x = 0.9 + 0.15 * lick;
   b['frontPaw.R'].rotation.x = 0.4;
-  cat.group.updateMatrixWorld(true);
   const k = P.headScale * P.scale;
-  b.head.getWorldQuaternion(reachQ);
-  reachT.set(-0.004, -0.04 + 0.005 * lick, 0.08).multiplyScalar(k).applyQuaternion(reachQ).add(b.jaw.getWorldPosition(reachP));
-  const ua = b['upperArm.R'].rotation, fa = b['forearm.R'].rotation;
+  const ua = b['upperArm.R'].rotation, fa = b['forearm.R'].rotation, nk = b.neck1.rotation;
   ua.x += -0.6;
   fa.x = -1.3;
+  const nk0 = nk.x;
+  // 발이 와야 할 곳: 입 바로 앞·아래 (혀가 닿는 거리). 머리가 움직이면 같이 움직이므로 매번 다시 구한다
   const err = () => {
     cat.group.updateMatrixWorld(true);
-    return b['frontPaw.R'].getWorldPosition(reachP).distanceToSquared(reachT);
+    b.head.getWorldQuaternion(reachQ);
+    reachT.set(-0.003, -0.027 + 0.004 * lick, 0.068).multiplyScalar(k).applyQuaternion(reachQ).add(b.jaw.getWorldPosition(reachP));
+    // 팔만으로 안 닿는 체형(짧은 다리, 긴 몸)은 고개를 더 숙여서 맞춘다. 고개는 되도록 덜 쓰게 작은 벌점을 준다
+    return b['frontPaw.R'].getWorldPosition(reachP).distanceToSquared(reachT) + (0.012 * k * (nk.x - nk0)) ** 2;
   };
-  let best = err();
-  for (let step = 0.25; step > 0.004; step *= 0.6) {
-    for (const r of [ua, fa]) {
+  const vars: [THREE.Euler, 'x' | 'z', number, number][] = [[ua, 'x', -3, 3], [fa, 'x', -3, 3], [ua, 'z', -0.1, 0.6], [nk, 'x', nk0 - 0.1, nk0 + 0.7]];
+  // 팔꿈치가 반대로 꺾인 채 멈추지 않게, 먼저 여러 출발 각도 가운데 가장 가까운 것을 고른다
+  const ua0 = ua.x;
+  let best = Infinity, su = ua0, sf = fa.x;
+  for (const du of [0.6, 0, -0.6, -1.2, -1.8]) {
+    for (const f of [-0.4, -1.1, -1.8, -2.4]) {
+      ua.x = ua0 + du;
+      fa.x = f;
+      const e = err();
+      if (e < best) {
+        best = e;
+        su = ua.x;
+        sf = f;
+      }
+    }
+  }
+  ua.x = su;
+  fa.x = sf;
+  for (let step = 0.25; step > 0.003; step *= 0.6) {
+    for (const [r, ax, lo, hi] of vars) {
       for (const d of [step, -step]) {
-        r.x += d;
+        const old = r[ax];
+        r[ax] = Math.min(hi, Math.max(lo, old + d));
         const e = err();
         if (e < best) best = e;
-        else r.x -= d;
+        else r[ax] = old;
       }
     }
   }
@@ -546,10 +567,22 @@ function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay
     const x = (t * 0.35 + phase) % 1;
     return x < 0.06 ? Math.sin((x / 0.06) * Math.PI) : 0;
   };
-  b['ear.L'].rotation.y = 0.35 * twitch(0.1);
-  b['ear.R'].rotation.y = -0.35 * twitch(0.63);
+  // 귀: 좌우가 따로 소리 나는 쪽으로 천천히 돌고(레이더처럼), 가끔 움찔한다. 달리거나 그루밍할 때는 뒤로 눕는다
+  const swivel = (ph: number) => Math.sin(t * 0.53 + ph) * 0.6 + Math.sin(t * 1.31 + ph * 2.7) * 0.4;
+  const back = mode === 'run' ? 0.32 : mode === 'groom' ? 0.18 : 0;
+  b['ear.L'].rotation.y = 0.35 * twitch(0.1) + 0.16 * swivel(0.4) + back * 0.8;
+  b['ear.R'].rotation.y = -0.35 * twitch(0.63) - 0.16 * swivel(2.9) - back * 0.8;
+  b['ear.L'].rotation.x = -back + 0.04 * swivel(1.7);
+  b['ear.R'].rotation.x = -back + 0.04 * swivel(4.1);
   b['earTip.L'].rotation.x = -0.2 * twitch(0.1);
   b['earTip.R'].rotation.x = -0.2 * twitch(0.63);
+  // 눈 깜빡임: 4~5초에 한 번 빠르게, 가끔 느린 깜빡임(졸린 눈). 식빵 자세에서는 눈을 가늘게 뜬다
+  const bt = (t + 0.9 * Math.sin(t * 0.37)) % 4.6;
+  let blink = bt < 0.17 ? Math.sin((bt / 0.17) * Math.PI) : 0;
+  const st = t % 19;
+  if (st > 11 && st < 12.4) blink = Math.max(blink, Math.sin(((st - 11) / 1.4) * Math.PI) ** 0.6);
+  if (mode === 'loaf') blink = Math.max(blink, 0.42 + 0.08 * Math.sin(t * 0.5));
+  cat.setBlink(blink);
 
   if (posed) return; // 머리를 두리번거리지 않는다
 

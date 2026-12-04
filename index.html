@@ -13,9 +13,10 @@
       }
       #info b { font-size: 15px; }
       /* 조작부는 화면 위에 떠 있다 */
-      #chips, #top, #poses, #card, #casePop { position: fixed; z-index: 10; color: #20261f; font-size: 13px; }
-      .noui #chips, .noui #top, .noui #poses, .noui #card, .noui #casePop { display: none; }
-      #chips button, #top button, #poses button, #casePop button {
+      #chips, #top, #poses, #card, #casePop, #side { position: fixed; z-index: 10; color: #20261f; font-size: 13px; }
+      #casePop { z-index: 12; }
+      .noui #chips, .noui #top, .noui #poses, .noui #card, .noui #casePop, .noui #side, .noui #info { display: none; }
+      #chips button, #top button, #poses button, #casePop button, #side button {
         font: inherit; color: inherit; cursor: pointer; border: 0; display: inline-flex; align-items: center; gap: 8px;
         min-height: 40px; padding: 0 14px; border-radius: 20px; background: #fff; font-weight: 500;
       }
@@ -61,6 +62,28 @@
       #casePop input, #casePop select { font: inherit; color: inherit; padding: 8px 10px; border: 1px solid #cfd6ca; border-radius: 10px; background: #fff; }
       #casePop div { display: flex; gap: 8px; margin-top: 8px; }
       #casePop div button { flex: 1; justify-content: center; background: #eef1ec; border-radius: 10px; }
+      /* 오른쪽: 보기 메뉴 (표시 켜고 끄기, 시점, 조명, 내보내기). 제목을 누르면 접힌다 */
+      #side {
+        right: 16px; top: 66px; width: 252px; box-sizing: border-box; border-radius: 16px; background: #fff; padding: 5px;
+        box-shadow: 0 8px 28px rgba(32, 38, 31, 0.2); max-height: calc(100vh - 230px); overflow-y: auto; scrollbar-width: thin;
+      }
+      #side .toggle { width: 100%; background: transparent; font-weight: 700; }
+      #side .toggle .ico:first-child { color: #2f7d5b; }
+      #side .toggle .ico:last-child { margin-left: auto; transition: transform 0.3s ease; transform: rotate(180deg); }
+      #side.closed { width: auto; }
+      #side.closed .toggle .ico:last-child { transform: none; }
+      #side.closed .body { display: none; }
+      #side .body { padding: 0 8px 8px; }
+      #side h4 { margin: 10px 2px 6px; font-size: 12px; font-weight: 600; color: #566054; }
+      #side .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+      #side .grid button { gap: 6px; padding: 0 8px; font-size: 12.5px; white-space: nowrap; }
+      #side .row { display: flex; flex-wrap: wrap; gap: 4px; }
+      #side .body button { min-height: 34px; padding: 0 10px; border-radius: 10px; background: #eef1ec; font-weight: 500; }
+      #side .body button:hover { background: #e2e7df; }
+      #side .body button.on { background: #2f7d5b; color: #fff; }
+      #side .row button { flex: 1 0 auto; justify-content: center; }
+      #side .sliders label { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; font-size: 12px; }
+      #side .sliders input { width: 100%; margin: 0; accent-color: #2f7d5b; }
       /* 아래: 자세 막대. 손잡이를 누르면 목록이 옆으로 접혔다 펴진다 */
       #poses {
         left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100vw - 32px); display: flex; align-items: center;
@@ -87,6 +110,7 @@
     <div id="card"></div>
     <div id="top"></div>
     <div id="casePop"></div>
+    <aside id="side" aria-label="보기"></aside>
     <nav id="poses" aria-label="자세"></nav>
     <div id="info"></div>
     <script type="module" src="/src/main.ts"></script>

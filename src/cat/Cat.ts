@@ -2,9 +2,11 @@
 
 import * as THREE from 'three';
 import { buildAnatomy } from './anatomy';
+import { buildMouth, type MouthPart } from './mouth';
 import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh } from './buildMesh';
 import { applyCoat, createCoatMaterial, type CoatMaterial } from './coatMaterial';
-import { defaultGenome, mulberry32, type Genome } from './genome';
+import { coatColors, defaultGenome, mulberry32, type Genome } from './genome';
+import { buildNose } from './nose';
 import { tune } from './tune';
 import { BONE_DEFS, computeJoints, computeProportions, type HeadLayout, type Proportions, type V3 } from './rig';
 
@@ -16,12 +18,12 @@ const CANON_PAWS: [number, number, number, number] = [CANON_JOINTS['frontPaw.L']
 const CANON_HEAD_C: V3 = [0, CANON_JOINTS.head[1] + 0.01, CANON_JOINTS.head[2] + 0.04];
 
 const EYE_FRAG = /* glsl */ `
-uniform vec3 uIris; uniform vec3 uIrisInner; uniform float uDilate;
+uniform vec3 uIris; uniform vec3 uIrisInner; uniform float uDilate; uniform float uIrisR;
 varying vec3 vEyePos;
 vec3 eyeColor(){
   vec3 n = normalize(vEyePos);
   float r = n.z > 0.0 ? length(n.xy) : 2.0;
-  float irisR = 0.9;
+  float irisR = uIrisR;
   float rr = r / irisR;
   vec2 pp = n.xy / (vec2(mix(0.07, 0.6, uDilate), 0.58) * irisR);
   float pupil = 1.0 - smoothstep(0.9, 1.06, length(pp));
@@ -49,13 +51,19 @@ export class Cat {
   stats = { vertices: 0, triangles: 0, bones: BONE_DEFS.length, ms: 0 };
   pupil = 0.42;
   private eyeMats: THREE.MeshPhysicalMaterial[] = [];
-  private eyeUniforms: { uIris: THREE.IUniform; uIrisInner: THREE.IUniform; uDilate: THREE.IUniform }[] = [];
+  private eyeUniforms: { uIris: THREE.IUniform; uIrisInner: THREE.IUniform; uDilate: THREE.IUniform; uIrisR: THREE.IUniform }[] = [];
   private furGroup = new THREE.Group();
   private shellMats: CoatMaterial[] = [];
   furVisible = true;
   private furPreview = false;
   private whiskers: THREE.LineSegments | null = null;
   private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.38 });
+  private tongueMat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0.78, 0.36, 0.4), roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.4 });
+  private toothMat = new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0.9, 0.87, 0.78), roughness: 0.3, clearcoat: 0.5 });
+  private noseMat = new THREE.MeshPhysicalMaterial({ roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.35, vertexColors: true });
+  private tongue: THREE.Mesh | null = null;
+  private tongueRest = new THREE.Vector3();
+  private tongueReach = 0;
 
   constructor(genome: Genome, age = 1) {
     this.genome = genome;
@@ -65,6 +73,7 @@ export class Cat {
         uIris: { value: new THREE.Color() },
         uIrisInner: { value: new THREE.Color() },
         uDilate: { value: 0.42 },
+        uIrisR: { value: 0.9 },
       };
       const m = new THREE.MeshPhysicalMaterial({ roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.05 });
       m.onBeforeCompile = (shader) => {
@@ -76,7 +85,7 @@ export class Cat {
           .replace('#include <common>', `#include <common>\n${EYE_FRAG}`)
           .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = eyeColor();');
       };
-      m.customProgramCacheKey = () => 'cat-eye-' + sideName;
+      m.customProgramCacheKey = () => 'cat-eye2-' + sideName;
       this.eyeMats.push(m);
       this.eyeUniforms.push(uniforms);
     }
@@ -99,6 +108,7 @@ export class Cat {
     geo.setAttribute('aCanon', new THREE.BufferAttribute(data.canon, 3));
     geo.setAttribute('aPartA', new THREE.BufferAttribute(data.partA, 4));
     geo.setAttribute('aPartB', new THREE.BufferAttribute(data.partB, 4));
+    geo.setAttribute('aInner', new THREE.BufferAttribute(data.inner, 2));
     geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
@@ -125,12 +135,15 @@ export class Cat {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
+    mesh.onBeforeRender = this.syncJaw;
     this.mesh = mesh;
     this.group.add(mesh);
     this.buildFur(geo, mesh, preview);
 
     this.buildEyes(anat.head, s);
     this.buildWhiskers(anat.head, J.head, s);
+    this.buildMouthParts(buildMouth(anat), J, anat.head.hs, s);
+    this.buildNoseMesh(buildNose(anat), J.head, s);
     this.updateCoat();
     this.stats.vertices = data.positions.length / 3;
     this.stats.triangles = data.indices.length / 3;
@@ -140,6 +153,8 @@ export class Cat {
   /** 색/무늬만 갱신 (메시 재생성 없음) */
   updateCoat() {
     this.coatName = applyCoat(this.material, this.genome, this.age, CANON_HEAD_C, this.proportions.scale, CANON_PAWS);
+    const cc = coatColors(this.genome);
+    this.noseMat.color.set(cc.nose);
     const kitten = new THREE.Color('#6f93bd'); // 새끼 고양이의 푸른 눈
     const t = THREE.MathUtils.smoothstep(this.age, 0.08, 0.38);
     [this.genome.eyeColorL, this.genome.eyeColorR].forEach((hex, i) => {
@@ -147,6 +162,7 @@ export class Cat {
       (this.eyeUniforms[i].uIris.value as THREE.Color).copy(c);
       (this.eyeUniforms[i].uIrisInner.value as THREE.Color).copy(c).offsetHSL(0.04, 0.05, 0.14);
       this.eyeUniforms[i].uDilate.value = this.pupil;
+      this.eyeUniforms[i].uIrisR.value = Math.min(1.1, 0.9 * tune.irisSize);
     });
   }
 
@@ -162,6 +178,80 @@ export class Cat {
       b.quaternion.identity();
       b.scale.set(1, 1, 1);
     }
+    this.setTongue(0);
+    this.setBlink(0);
+  }
+
+  /** 턱이 벌어진 각도를 셰이더에 알린다: 턱이 지나간 자리의 털이 입 안 색으로 바뀐다 */
+  private syncJaw = () => {
+    this.material.userData.uniforms.uJaw.value = this.bones.jaw ? this.bones.jaw.rotation.x : 0;
+  };
+
+  /** 혀 내밀기 0..1 (그루밍·하품용). 혀는 jaw 본에 붙어 있어 턱과 같이 움직인다 */
+  setTongue(out: number) {
+    const t = this.tongue;
+    if (!t) return;
+    t.position.copy(this.tongueRest);
+    t.position.z += out * this.tongueReach;
+    t.position.y += out * this.tongueReach * 0.14; // 아랫니 위로 넘어간다
+    t.rotation.x = -out * 0.05;
+  }
+
+  /** 코 가죽: head 본에 붙인 보통 메시 */
+  private buildNoseMesh(n: ReturnType<typeof buildNose>, head: V3, s: number) {
+    if (!n.indices.length) return;
+    const pos = new Float32Array(n.positions.length);
+    for (let i = 0; i < pos.length; i += 3) {
+      pos[i] = (n.positions[i] - head[0]) * s;
+      pos[i + 1] = (n.positions[i + 1] - head[1]) * s;
+      pos[i + 2] = (n.positions[i + 2] - head[2]) * s;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(n.colors, 3));
+    geo.setIndex(n.indices);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, this.noseMat);
+    mesh.name = 'nose';
+    mesh.receiveShadow = true;
+    this.bones.head.add(mesh);
+  }
+
+  /** 혀·이빨: 본에 붙인 보통 메시 (눈알과 같은 방식) */
+  private buildMouthParts(m: ReturnType<typeof buildMouth>, J: Record<string, V3>, hs: number, s: number) {
+    const make = (part: MouthPart, bone: string, mat: THREE.Material, name: string, pivot?: V3) => {
+      if (!part.indices.length) return null;
+      const o = pivot ?? J[bone];
+      const pos = new Float32Array(part.positions.length);
+      for (let i = 0; i < pos.length; i += 3) {
+        pos[i] = (part.positions[i] - o[0]) * s;
+        pos[i + 1] = (part.positions[i + 1] - o[1]) * s;
+        pos[i + 2] = (part.positions[i + 2] - o[2]) * s;
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setIndex(part.indices);
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = name;
+      mesh.receiveShadow = true;
+      mesh.position.set((o[0] - J[bone][0]) * s, (o[1] - J[bone][1]) * s, (o[2] - J[bone][2]) * s);
+      this.bones[bone].add(mesh);
+      return mesh;
+    };
+    // 혀는 뿌리(뒤쪽 끝)를 축으로 돌도록 원점을 거기에 둔다
+    const tp = m.tongue.positions;
+    let root: V3 | undefined;
+    if (tp.length) {
+      let zMin = Infinity, y = 0;
+      for (let i = 0; i < tp.length; i += 3) if (tp[i + 2] < zMin) { zMin = tp[i + 2]; y = tp[i + 1]; }
+      root = [0, y, zMin];
+    }
+    this.tongue = make(m.tongue, 'jaw', this.tongueMat, 'tongue', root);
+    if (this.tongue) this.tongueRest.copy(this.tongue.position);
+    this.tongueReach = 0.011 * hs * s;
+    make(m.lowerTeeth, 'jaw', this.toothMat, 'teeth.lower');
+    make(m.upperTeeth, 'head', this.toothMat, 'teeth.upper');
   }
 
   private buildEyes(L: HeadLayout, s: number) {
@@ -172,6 +262,13 @@ export class Cat {
       eye.rotation.y = (i === 0 ? -1 : 1) * tune.gaze; // 바깥으로 돌리면 사시처럼 보인다
       this.bones[name].add(eye);
     });
+    // 눈 감기는 셰이더에서 눈 둘레 살을 모아 덮는다 (coatMaterial 의 uBlink). 여기서는 눈 위치만 알려 준다
+    (this.material.userData.uniforms.uEyeP.value as THREE.Vector4).set(L.eye[0] * s, L.eye[1] * s, L.eye[2] * s, L.eyeR * L.hs * s);
+  }
+
+  /** 눈 감기 0..1 (깜빡임): 눈 둘레 살이 위아래에서 모인다 */
+  setBlink(v: number) {
+    this.material.userData.uniforms.uBlink.value = Math.min(1, Math.max(0, v));
   }
 
   private buildWhiskers(L: HeadLayout, head: V3, s: number) {
@@ -233,6 +330,7 @@ export class Cat {
       shell.bind(mesh.skeleton, mesh.bindMatrix);
       shell.frustumCulled = false;
       shell.receiveShadow = true;
+      shell.onBeforeRender = this.syncJaw;
       this.furGroup.add(shell);
     }
     this.furGroup.visible = this.furVisible;
@@ -264,5 +362,8 @@ export class Cat {
     this.shellMats.forEach((m) => m.dispose());
     this.eyeMats.forEach((m) => m.dispose());
     this.whiskerMat.dispose();
+    this.tongueMat.dispose();
+    this.noseMat.dispose();
+    this.toothMat.dispose();
   }
 }

@@ -4,6 +4,7 @@
 import type { Anatomy } from './anatomy';
 import { BONE_DEFS, BONE_INDEX, BONE_MIRROR, HEAD_GROUP, lerp, smooth, type Proportions, type V3 } from './rig';
 import { evalSdf, primDist, type Prim } from './sdf';
+import { tune as T } from './tune';
 
 export interface CatMeshData {
   positions: Float32Array; // 스케일 적용된 rest 위치
@@ -14,6 +15,9 @@ export interface CatMeshData {
   canon: Float32Array; // 무늬용 표준 체형 좌표 (성장/체형과 무관하게 고정)
   partA: Float32Array; // (다리, 꼬리, 머리, 발)
   partB: Float32Array; // (귀, 귀 안쪽, 아래턱 덩어리 표시, 눈 구멍까지의 거리 1..0)
+  // 입 안쪽 면 (점막으로 칠하고 털을 없앤다). x = 0..1 닫았을 때 머리와 아래턱이 서로 파묻힌 곳,
+  // y = 턱을 이 각도(rad)보다 더 벌리면 입 안이 되는 곳 (턱이 지나간 자리. 해당 없으면 NEVER)
+  inner: Float32Array;
   buildMs: number;
 }
 
@@ -21,6 +25,7 @@ export interface Quality {
   coarse: number;
   fine: number;
 }
+const NEVER = 1; // 턱이 벌어지는 최대 각도보다 크면 된다. 너무 크면 경계가 정점 격자를 따라 톱니처럼 보인다
 export const QUALITY_FULL: Quality = { coarse: 0.0034, fine: 0.002 };
 export const QUALITY_PREVIEW: Quality = { coarse: 0.007, fine: 0.0045 };
 
@@ -49,6 +54,7 @@ class Builder {
   sw: number[] = [];
   pa: number[] = [];
   pb: number[] = [];
+  inn: number[] = [];
   get count() {
     return this.pos.length / 3;
   }
@@ -65,6 +71,7 @@ export function buildCatMesh(
   const b = new Builder();
   const pos = b.pos;
   const hs = anat.head.hs;
+  const hinge = J.jaw;
   // 프리미티브 묶음 하나를 닫힌 표면 하나로 만든다. 묶음끼리는 합쳐지지 않고 따로 떨어진 폴리곤이 된다
   const addSurface = (prims: Prim[], q: Quality, jawFlag: number, other: Prim[]) => {
   const nPrims = prims.length;
@@ -194,7 +201,8 @@ export function buildCatMesh(
     // 노멀 = SDF 기울기
     // 다른 묶음(머리 ↔ 아래턱)과 맞닿는 곳에서는 두 표면을 매끈하게 합친 필드의 기울기를 쓴다.
     // 폴리곤은 떨어져 있어도 명암이 이어져서 경계가 따로 논 것처럼 보이지 않는다
-    const near = other.length > 0 && Math.abs(evalSdf(other, other.length, ax, y, z)) < NK * 2;
+    const dOther = other.length > 0 ? evalSdf(other, other.length, ax, y, z) : 1;
+    const near = Math.abs(dOther) < NK * 2;
     const f = near
       ? (px: number, py: number, pz: number) => {
           const a = evalSdf(prims, nPrims, px, py, pz), c = evalSdf(other, other.length, px, py, pz);
@@ -209,6 +217,25 @@ export function buildCatMesh(
     if (x < 0) gx = -gx;
     const gl = Math.hypot(gx, gy, gz) || 1;
     b.nrm.push(gx / gl, gy / gl, gz / gl);
+    // 입 안쪽 면: 상대 묶음 속에 묻힌 깊이. 아래턱은 위를 보는 면(혀 쪽), 머리는 아래·앞을 보는 면(입천장)만 해당한다.
+    // 아래턱 밑면까지 칠하면 입을 벌렸을 때 턱 밑이 분홍으로 드러난다
+    const ny = gy / gl;
+    const facing = jawFlag ? smooth((ny + 0.05) / 0.4) : smooth((0.55 - ny) / 0.5);
+    // 아래턱 뒤쪽은 머리 속에 묻혀 있다가 벌릴 때 머리 밑면을 뚫고 내려온다. 턱이 지나간 뒤의 머리 밑면은 입 안(입천장과 턱 사이)이다
+    let openAt = NEVER;
+    if (!jawFlag && other.length > 0 && dOther < 0.03 * hs) {
+      const ry = y - hinge[1], rz = z - hinge[2];
+      for (let s = 1; s <= 12; s++) {
+        const a = s * 0.065;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        // 턱을 a 만큼 돌린 것 = 이 점을 턱 기준으로 -a 만큼 돌린 것
+        if (evalSdf(other, other.length, ax, hinge[1] + ry * ca + rz * sa, hinge[2] - ry * sa + rz * ca) < 0.0004 * hs) {
+          openAt = a;
+          break;
+        }
+      }
+    }
+    b.inn.push(dOther < 0 ? Math.min(1, -dOther / (0.003 * hs)) * facing : 0, openAt);
 
     let dmin = 1e9;
     for (let i = 0; i < nPrims; i++) {
@@ -291,6 +318,7 @@ export function buildCatMesh(
     canon,
     partA: Float32Array.from(b.pa),
     partB: Float32Array.from(b.pb),
+    inner: Float32Array.from(b.inn),
     buildMs: performance.now() - t0,
   };
 }
@@ -331,20 +359,21 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
   const L = anat.head;
   const hs = L.hs;
   const A = L.earAxis;
-  const o0 = norm([0.5, 0, 1]);
+  const o0 = norm([Math.sin(0.4636 - T.earYaw), 0, Math.cos(0.4636 - T.earYaw)]); // 기본은 앞에서 바깥으로 약 27도
   const oa = dot(o0, A);
   const O = norm([o0[0] - A[0] * oa, o0[1] - A[1] * oa, o0[2] - A[2] * oa]); // 귀가 열린 방향
   const S = cross(A, O);
   const H = L.earH, rb = L.earRb, c = L.earC;
   const NU = 16, NV = 12;
   const v0 = 0.42;
+  // 접힌 귀(폴드)는 앞·아래로 꺾여 이마를 덮고, 말린 귀(컬)는 뒤로 말린다
   const phi = P.earType === 'fold' ? 2.1 : P.earType === 'curl' ? -1.3 : 0;
   const pivot: V3 = [c[0] + A[0] * H * v0, c[1] + A[1] * H * v0, c[2] + A[2] * H * v0];
 
   const pts: V3[] = [];
   for (let j = 0; j <= NV; j++) {
     const vv = (j / NV) * 0.97;
-    const w = Math.pow(1 - vv, 0.7) * (1 + 0.14 * Math.sin(Math.PI * vv));
+    const w = Math.pow(1 - vv, 0.7 / Math.max(0.3, T.earTipW)) * (1 + 0.14 * Math.sin(Math.PI * vv));
     const thMax = lerp(1.75, 1.15, vv);
     for (let i = 0; i <= NU; i++) {
       const th = lerp(-thMax, thMax, i / NU);
@@ -407,6 +436,13 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
         b.sw.push(hb, (1 - hb) * (1 - s), (1 - hb) * s, 0);
         b.pa.push(0, 0, 1, 0);
         b.pb.push(1, layer, 0, 0);
+        // 귀 안쪽 털(귀 속에서 자라 나오는 긴 털): 밑동과 가장자리, 특히 앞쪽(머리 가운데 쪽) 가장자리에 많다.
+        // 둘째 값에 2 + 양(0..1)으로 담는다 (2 이상이면 입 안 표시와 겹치지 않는다)
+        const edge = Math.abs((i / NU) * 2 - 1);
+        // 가운데는 분홍 살이 보이게 성기다
+        const inward = i / NU; // 0 = 안쪽(머리 가운데 쪽) 가장자리
+        const tuft = layer === 1 ? (1 - smooth((vv - 0.3) / 0.6)) * (0.1 + 0.9 * edge * edge) * (1.2 - 0.55 * inward) : 0;
+        b.inn.push(0, 2 + Math.min(1, tuft));
       }
     }
   }

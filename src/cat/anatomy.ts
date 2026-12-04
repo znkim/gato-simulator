@@ -67,7 +67,7 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   push(ell(B.head, PART_HEAD, hp(0, 0, 0), [L.crx * hs + f * 0.4, 0.04 * T.headH * hs + f * 0.3, 0.04 * T.headL * hs], hk(0.012)));
   push(ell(B.head, PART_HEAD, hp(0, 0.009 * T.headH + 0.003 * T.forehead, 0.016 * T.headL + 0.006 * T.forehead), hr(0.03 * T.headW, 0.018, 0.022), hk(0.012))); // 이마
   push(ell(B.head, PART_HEAD, hp(0.027 * T.headW, -0.014, 0.009), [(0.014 + ch * 0.005) * T.cheekW * hs + f * 1.2, (0.015 + ch * 0.004) * hs + f * 0.6, 0.022 * hs], hk(0.014))); // 광대/볼
-  push(cone(B.head, PART_HEAD, hp(0, 0.003, 0.031 * T.headL), hp(0, -0.018 + mY + T.noseY * 0.5, 0.046 + ml + mZ + T.noseZ * 0.5), 0.0108 * T.bridgeW * hs, 0.0102 * T.bridgeW * hs, hk(0.009))); // 콧등
+  push(cone(B.head, PART_HEAD, hp(0, 0.003, 0.031 * T.headL), hp(0, -0.018 + mY + T.noseY * 0.5, 0.046 + ml + mZ + T.noseZ * 0.5 + T.bridgeH), 0.0108 * T.bridgeW * hs, 0.0102 * T.bridgeW * T.bridgeTip * hs, hk(0.009))); // 콧대: 눈 사이에서 코끝까지
   push(ell(B.head, PART_HEAD, hp(L.ex, L.ey + 0.0115, L.eyeSurfZ - 0.0073), hr(0.0125 * T.brow, 0.0055 * T.brow, 0.009 * T.brow), hk(0.008), { roll: -0.12 })); // 눈썹뼈
   // 주둥이 바탕: 콧등·볼에서 수염 패드까지 완만하게 이어 준다 (패드가 공처럼 따로 붙어 보이지 않게)
   push(ell(B.head, PART_HEAD, hp(0, -0.021 + mY, 0.033 + ml * 0.5 + mZ), hr(0.0175 * T.muzzleW, 0.011, 0.0135), hk(0.012)));

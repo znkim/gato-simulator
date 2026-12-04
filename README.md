@@ -2,6 +2,8 @@
 
 웹(Three.js)에서 실행되는 3D 고양이 시뮬레이션 게임. 현재 단계는 **기초 고양이 모델 + 리깅 + 랜덤 개체 생성기**입니다.
 
+![치즈 태비 고양이가 원목 바닥에 앉아 있는 화면](docs/screenshot.png)
+
 ## 실행
 
 ```bash
@@ -24,8 +26,11 @@ URL 파라미터: `?seed=123&age=0.2&anim=walk` (age 0 = 생후 약 4주, 1 = �
 | `src/cat/anatomy.ts` | 관절 기준으로 몸통·머리·다리·발·꼬리의 근육/뼈 덩어리 배치 |
 | `src/cat/buildMesh.ts` | 비균일 격자 surface nets 메시화(머리는 촘촘하게), 스킨 가중치, 귀 셸, 무늬 좌표 |
 | `src/cat/coatMaterial.ts` | 텍스처 없는 절차적 털 무늬 셰이더 |
-| `src/cat/Cat.ts` | 스킨드 메시 + 골격 + 눈 + 수염 조립 |
-| `src/cat/animation.ts` | 리깅 검증용 절차적 애니메이션(대기, 걷기) |
+| `src/cat/mouth.ts` | 입 안: 혀와 이빨 (머리·아래턱 표면을 재서 얹는다) |
+| `src/cat/nose.ts` | 코 가죽 형상과 콧구멍 |
+| `src/cat/tune.ts` | 부위별 미세 조정값, 케이스 저장·불러오기 |
+| `src/cat/Cat.ts` | 스킨드 메시 + 골격 + 눈 + 수염 + 코 + 입 안 조립 |
+| `src/cat/animation.ts` | 절차적 자세·애니메이션(대기, 걷기, 달리기, 앉기, 식빵, 그루밍 등), 눈 깜빡임, 귀 움직임 |
 | `src/export.ts` | GLB 내보내기(메시 + 리그) — Blender 후처리용 |
 
 ## 설계 메모

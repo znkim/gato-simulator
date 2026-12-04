@@ -15,14 +15,22 @@ uniform vec4 uMouth; // 인중 길이, 입 폭, 입선 처짐, 입꼬리
 uniform vec4 uMouth2; // 인중 굵기, 인중 벌어짐, 선 굵기, 선 진하기
 uniform vec3 uRing; // 눈 주위 밝은 털: 넓이, 퍼짐, 밝기
 uniform float uNoseLen; // 코 아래로 길이 배율
+uniform vec4 uTearL; // 눈물 자국 선: 시작점 (x, y), 끝점 (x, y). 머리 단위
+uniform vec2 uTear; // 눈물 자국: 진하기, 굵기
 uniform float uLiner, uLinerW; // 눈 테두리 진하기, 두께(머리 단위)
 uniform float uShell, uFurFreq;
 varying float vFurLen;
 uniform vec3 uGround, uMark, uGround2, uMark2, uNoseCol, uPadCol, uEarCol, uSeed;
+uniform vec4 uWhiteD; // 흰색 퍼짐: 주둥이, 이마 줄, 가슴, 다리·배 (1 이 보통)
+uniform float uWhiteN; // 흰색 경계의 불규칙함
+uniform float uWhiteT; // 흰색 퍼짐: 목 앞쪽 (1 이 보통)
 uniform float uPattern, uContrast, uContrast2, uTortie, uTortieScale, uWhite, uPoint, uPointAmt, uCounter, uTick;
 varying vec3 vCanon;
 varying vec4 vPartA;
 varying vec4 vPartB;
+varying vec2 vInner;
+uniform float uJaw; // 턱이 벌어진 각도 (rad)
+float gInner = 0.0; // 입 안쪽 점막
 float gNose = 0.0; // 코의 분홍 부분 (털 셸을 지우고 윤기를 내는 데 쓴다)
 float gPad = 0.0; // 발바닥 젤리
 uniform vec4 uPaw; // 기준 좌표의 앞발 (x, z), 뒷발 (x, z)
@@ -103,13 +111,19 @@ vec3 catCoat(){
   // --- 흰색 얼룩: 발→배→가슴→주둥이 순으로 퍼짐 ---
   float white = 0.0;
   if (uWhite > 0.01) {
-    float wf = 1.0 - smoothstep(0.0, 0.3, p.y);
-    float chest = 0.92 * smoothstep(0.1, 0.19, p.z) * (1.0 - smoothstep(0.2, 0.3, p.y)) * (1.0 - headW);
-    float muzzle = headW * smoothstep(0.011, 0.046, hz) * (1.0 - smoothstep(-0.018, 0.017, hy));
-    float blaze = smoothstep(0.45, 0.7, uWhite) * headW * 0.8 * (1.0 - smoothstep(0.0, 0.006 + 0.03*uWhite, abs(p.x))) * smoothstep(0.001, 0.031, hz);
-    wf = max(max(wf, chest), max(muzzle, blaze));
+    // 부위별 퍼짐: 값이 1 보다 작으면 그 부위는 흰색이 늦게(또는 전혀) 오고, 크면 먼저 온다
+    float wf = (1.0 - smoothstep(0.0, 0.3, p.y)) * (1.0 - headW) * (0.55 + 0.45*uWhiteD.w);
+    float chest = 0.92 * smoothstep(0.1, 0.19, p.z) * (1.0 - smoothstep(0.2, 0.3, p.y)) * (1.0 - headW) * (0.4 + 0.6*uWhiteD.z) * (1.0 - 0.45*smoothstep(0.03, 0.075, abs(p.x)));
+    // 목 앞쪽: 턱 밑에서 가슴까지 가운데를 따라 내려가는 띠. 주둥이의 흰색과 가슴의 흰색을 잇는다
+    float throatW = 0.01 + 0.028*uWhiteT;
+    float throat = (1.0 - smoothstep(throatW*0.5, throatW, abs(p.x))) * smoothstep(0.11, 0.17, p.z) * smoothstep(0.17, 0.22, p.y)
+      * ((1.0 - headW) + headW*(1.0 - smoothstep(-0.03, -0.014, hy))) * min(1.0, 0.25 + 0.75*uWhiteT);
+    float muzzle = headW * smoothstep(0.011, 0.046, hz) * (1.0 - smoothstep(-0.018, 0.017, hy)) * (0.35 + 0.65*uWhiteD.x);
+    // 이마 줄: 콧등에서 이마로 올라간다. 퍼짐 값으로 시작하는 시점과 폭이 같이 변한다
+    float blaze = smoothstep(0.75 - 0.3*uWhiteD.y, 1.0 - 0.3*uWhiteD.y, uWhite + 0.0001) * headW * 0.8 * min(uWhiteD.y, 1.2) * (1.0 - smoothstep(0.0, 0.004 + 0.032*uWhite*uWhiteD.y, abs(p.x))) * smoothstep(0.001, 0.031, hz);
+    wf = max(max(wf, chest), max(max(muzzle, throat), blaze));
     wf -= 0.25*tailW*smoothstep(-0.47, -0.3, p.z);
-    wf += 0.42*(fbm(q*6.0 + 21.0) - 0.47) + 0.05*n1;
+    wf += uWhiteN * (0.42*(fbm(q*6.0 + 21.0) - 0.47) + 0.05*n1);
     float th = 1.12 - 1.4*pow(uWhite, 1.6);
     white = uWhite > 0.998 ? 1.0 : smoothstep(th - 0.012, th + 0.012, wf);
   }
@@ -154,11 +168,22 @@ vec3 catCoat(){
   float pad = pawW * (1.0 - smoothstep(0.9, 1.0, padE)) * (1.0 - smoothstep(0.0065, 0.0085, p.y));
   gPad = pad;
   coat = mix(coat, mix(uPadCol, pink, white*0.9), pad);
-  coat = mix(coat, mix(uEarCol, coat, 0.25), vPartB.y*0.9);
+  // 귀 안쪽 살은 분홍, 거기서 자라는 털(셸)은 몸 털보다 밝은 색
+  if (uShell > 0.0) coat = mix(coat, mix(coat, vec3(0.93, 0.91, 0.87), 0.55), vPartB.y);
+  else coat = mix(coat, mix(uEarCol, coat, 0.25), vPartB.y*0.9);
   // 눈 바로 옆의 어두운 테두리(아이라인): 실제 눈 구멍 가장자리까지의 거리(정점에 저장됨)로 그린다
   float eyeDist = (1.0 - vPartB.w) * 0.006; // 머리 단위
   float liner = (1.0 - smoothstep(0.45*uLinerW, uLinerW, eyeDist)) * step(0.001, vPartB.w);
   coat = mix(coat, mix(uMark*0.12, vec3(0.045, 0.035, 0.035), 0.6), clamp(liner * uLiner, 0.0, 1.0));
+  // 눈물 자국: 안쪽 눈구석에서 콧대 옆을 따라 내려가는 어두운 선. 눈구석 쪽이 진하고 코 쪽으로 가며 옅어진다
+  if (uTear.x > 0.01) {
+    vec2 tp = vec2(abs(p.x), hy), ta = uTearL.xy, tb = uTearL.zw;
+    float tt = clamp(dot(tp - ta, tb - ta) / dot(tb - ta, tb - ta), 0.0, 1.0);
+    float td = length(tp - mix(ta, tb, tt));
+    float tw = 0.0052 * uTear.y * (1.0 - 0.45*tt);
+    float tear = (1.0 - smoothstep(0.3*tw, tw, td)) * (1.0 - 0.6*tt) * headW * smoothstep(0.018, 0.028, hz);
+    coat = mix(coat, mix(coat*0.1, vec3(0.04, 0.022, 0.016), 0.5), clamp(tear * uTear.x * 2.0, 0.0, 1.0)); // 선형 색이라 꽤 어두워야 눈에 보인다
+  }
   // 눈 구멍 안쪽 벽은 항상 어둡다
   coat = mix(coat, vec3(0.05, 0.035, 0.035), smoothstep(0.985, 1.0, vPartB.w) * 0.9);
   // 인중: 코 밑에서 윗입술 갈라진 곳까지. 입 자체는 형상(윗입술·아랫입)으로 만들고 여기서는 그리지 않는다
@@ -167,6 +192,10 @@ vec3 catCoat(){
   float pw = uMouth2.x * (1.0 + 2.5*uMouth2.y*pt*pt);
   float phil = (1.0 - smoothstep(0.0004*pw, 0.001*pw, abs(p.x))) * smoothstep(my0 - 0.0017, my0 + 0.0003, hm) * (1.0 - smoothstep(nb - 0.0006, nb + 0.0009, hm));
   coat = mix(coat, coat*0.22, phil * upperW * smoothstep(0.018, 0.028, hz) * clamp(0.6*uMouth2.w, 0.0, 1.0));
+  // 입 안: 닫았을 때 서로 파묻혀 있던 면은 털이 아니라 점막이다. 목구멍 쪽으로 갈수록 어둡다
+  gInner = max(smoothstep(0.12, 0.5, vInner.x), smoothstep(vInner.y - 0.03, vInner.y + 0.05, uJaw));
+  vec3 lining = mix(vec3(0.1, 0.022, 0.03), vec3(0.56, 0.24, 0.26), smoothstep(0.02, 0.05, hz));
+  coat = mix(coat, lining, gInner);
   return coat;
 }
 `;
@@ -183,13 +212,17 @@ const SHELL_FRAG = /* glsl */ `{
    float rad = length(fract(fp) - 0.5);
    if (rnd < uShell * uShell * 0.78 || rad > 0.68 * (1.0 - 0.62 * uShell)) discard;
  }`;
-const SHELL_TINT = /* glsl */ `if (gNose > 0.4 || gPad > 0.4) discard; diffuseColor.rgb *= mix(0.62, 1.06, uShell);`;
-const BASE_FRAG = /* glsl */ `diffuseColor.rgb *= mix(1.0, 0.7, smoothstep(0.004, 0.02, vFurLen));`;
+const SHELL_TINT = /* glsl */ `if (gNose > 0.4 || gPad > 0.4 || gInner > 0.05) discard; diffuseColor.rgb *= mix(0.62, 1.06, uShell);`;
+const BASE_FRAG = /* glsl */ `diffuseColor.rgb *= mix(1.0, 0.7, smoothstep(0.004, 0.02, vFurLen) * (1.0 - gInner));`;
 
 const FUR_VERT = /* glsl */ `
-attribute vec3 aCanon; attribute vec4 aPartA; attribute vec4 aPartB;
-varying vec3 vCanon; varying vec4 vPartA; varying vec4 vPartB; varying float vFurLen;
+attribute vec3 aCanon; attribute vec4 aPartA; attribute vec4 aPartB; attribute vec2 aInner;
+uniform vec4 uEyeP; // 왼눈 안구 중심 (rest 좌표) xyz, 반지름
+uniform float uBlink; // 눈 감기 0..1
+uniform vec2 uEarFur; // 귀 뒷면 털, 귀 안쪽 털 (배율)
+varying vec3 vCanon; varying vec4 vPartA; varying vec4 vPartB; varying float vFurLen; varying vec2 vInner;
 uniform vec3 uHeadC; uniform float uShell, uFurLen, uScale;
+uniform vec4 uFurD; // 장모 정도, 갈기, 꼬리 술, 배·바지 (뒤 셋은 1 이 보통)
 // 부위별 털 길이 (성체 기준 m): 몸통·꼬리·목덜미는 길고 얼굴·발은 짧다
 float furLength(){
   float legW = aPartA.x, tailW = aPartA.y, headW = aPartA.z, pawW = aPartA.w;
@@ -197,11 +230,23 @@ float furLength(){
   float hz = aCanon.z - uHeadC.z, hy = aCanon.y - uHeadC.y;
   float upper = smoothstep(0.09, 0.2, aCanon.y);
   float ruff = smoothstep(0.012, -0.03, hz) + 0.6*smoothstep(0.018, 0.04, abs(aCanon.x))*(1.0 - smoothstep(-0.012, 0.012, hy));
-  float l = torsoW + tailW*1.25 + legW*mix(0.22, 0.9, upper) + pawW*0.12 + headW*(0.14 + 0.7*clamp(ruff, 0.0, 1.0));
-  l *= 1.0 - 0.88*aPartB.x;
+  // 장모: 온몸이 똑같이 길지 않다. 등은 눕고 짧은 편이고 목 갈기·가슴·배·뒷다리(바지)·꼬리가 풍성하며, 얼굴 앞쪽과 아랫다리는 짧다
+  float lng = uFurD.x;
+  float low = 1.0 - smoothstep(0.17, 0.245, aCanon.y); // 몸통 아래쪽 (배)
+  float front = smoothstep(0.08, 0.16, aCanon.z); // 앞가슴·목 쪽
+  float hind = 1.0 - smoothstep(-0.2, -0.1, aCanon.z); // 엉덩이·뒷다리 쪽
+  float torsoL = 1.0 + lng*(-0.22 + 0.55*uFurD.w*low + 0.75*uFurD.y*front + 0.3*uFurD.w*hind);
+  float legL = mix(0.22, 0.9, upper) * (1.0 + lng*upper*(0.5*uFurD.w*hind + 0.25*uFurD.y*front));
+  float faceL = 0.14*(1.0 - 0.35*lng*smoothstep(0.012, 0.04, hz)) + (0.7 + 0.6*lng*uFurD.y)*clamp(ruff, 0.0, 1.0);
+  float l = torsoW*torsoL + tailW*(1.25 + 0.9*lng*uFurD.z) + legW*legL + pawW*0.12 + headW*faceL;
+  // 귀: 뒷면은 짧은 털로 덮여 있고(맨 판처럼 보이지 않게), 안쪽은 맨살이지만 밑동·가장자리에서 긴 털이 자라 나온다
+  float earOut = aPartB.x * (1.0 - aPartB.y);
+  l *= 1.0 - earOut * (1.0 - 0.42*uEarFur.x);
+  float earTuft = max(0.0, aInner.y - 2.0);
   // 코 덩어리 전체가 아니라 분홍으로 칠해진 부분만 털이 없다 (프래그먼트에서 지운다)
   l *= (1.0 - aPartB.y) * (1.0 - smoothstep(0.55, 0.95, aPartB.w)); // 눈 가장자리로 갈수록 털이 짧아진다
-  return uFurLen * l;
+  // 귀 안쪽 털은 몸 털 길이와 상관없이 일정한 길이가 있다 (단모도 귀 털은 있다)
+  return uFurLen * l + aPartB.y * earTuft * uEarFur.y * (0.013 + 0.6*uFurLen);
 }`;
 
 /** shared 가 주어지면 그 uniform 을 공유하는 털 셸(껍질 층) 머티리얼을 만든다. shell = 0..1 높이 */
@@ -216,6 +261,11 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
   }) as CoatMaterial;
   const u: Record<string, THREE.IUniform> = shared ? { ...shared, uShell: { value: shell } } : {
     uShell: { value: 0 },
+    uJaw: { value: 0 },
+    uFurD: { value: new THREE.Vector4(0, 1, 1, 1) },
+    uEarFur: { value: new THREE.Vector2(1, 1) },
+    uEyeP: { value: new THREE.Vector4(0, 0, 0, 0.01) },
+    uBlink: { value: 0 },
     uFurLen: { value: 0.004 },
     uFurFreq: { value: 1100 },
     uScale: { value: 1 },
@@ -238,6 +288,8 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
     uRing: { value: new THREE.Vector3(1, 1, 1) },
     uNoseLen: { value: 1 },
     uLiner: { value: 1 },
+    uTearL: { value: new THREE.Vector4(0.008, 0, 0.01, -0.012) },
+    uTear: { value: new THREE.Vector2(0, 1) },
     uLinerW: { value: 0.0012 },
     uPattern: { value: 0 },
     uContrast: { value: 1 },
@@ -245,6 +297,9 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
     uTortie: { value: 0 },
     uTortieScale: { value: 20 },
     uWhite: { value: 0 },
+    uWhiteD: { value: new THREE.Vector4(1, 1, 1, 1) },
+    uWhiteN: { value: 1 },
+    uWhiteT: { value: 1 },
     uPoint: { value: 0 },
     uPointAmt: { value: 1 },
     uCounter: { value: 0.5 },
@@ -258,17 +313,29 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
         '#include <common>',
         '#include <common>' + FUR_VERT,
       )
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n vCanon = aCanon; vPartA = aPartA; vPartB = aPartB; vFurLen = furLength(); transformed += (normal * uShell + vec3(0.0, -0.45, -0.35) * uShell * uShell) * (vFurLen * uScale);`);
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n vCanon = aCanon; vPartA = aPartA; vPartB = aPartB; vInner = aInner; vFurLen = furLength();
+ // 눈 감기: 따로 달린 눈꺼풀이 아니라 눈 둘레의 살이 위아래에서 모여 눈을 덮는다. 눈 구멍 가장자리(aPartB.w = 1)가 감기는 선으로 모이고, 주변 살은 거리에 따라 덜 따라온다
+ if (uBlink > 0.001 && aPartB.w > 0.0) {
+   float bm = uBlink * smoothstep(0.0, 0.8, aPartB.w);
+   vec3 ec = vec3(sign(transformed.x) * uEyeP.x, uEyeP.y - 0.22 * uEyeP.w, uEyeP.z); // 윗살이 더 많이 내려와 가운데보다 조금 아래에서 만난다
+   float ny = mix(transformed.y, ec.y, bm);
+   vec2 dd = vec2(transformed.x - ec.x, ny - uEyeP.y);
+   float rr = uEyeP.w * 1.05;
+   float zs = ec.z + sqrt(max(rr * rr - dot(dd, dd), 0.0)); // 눈알 위를 덮도록 앞으로 나온다
+   transformed.y = ny;
+   transformed.z = mix(transformed.z, max(transformed.z, zs), bm);
+ }
+ transformed += (normal * uShell + vec3(0.0, -0.45, -0.35) * uShell * uShell) * (vFurLen * uScale);`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${COMMON}`)
       // 셸은 가닥이 아닌 픽셀을 먼저 버려서 무늬 계산(fbm 여러 번)을 건너뛴다
       .replace('#include <color_fragment>', `#include <color_fragment>\n ${isShell ? SHELL_FRAG : ''} diffuseColor.rgb = catCoat(); ${isShell ? SHELL_TINT : BASE_FRAG}`)
       .replace(
         '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.38, max(max(gNose, gPad), smoothstep(0.93, 1.0, vPartB.w)));`,
+        `#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.38, max(max(gNose, gPad), max(gInner, smoothstep(0.93, 1.0, vPartB.w))));`,
       );
   };
-  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v9' : 'cat-coat-v9');
+  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v21' : 'cat-coat-v21');
   return mat;
 }
 
@@ -292,6 +359,9 @@ export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [num
   u.uTortie.value = c.tortie;
   u.uTortieScale.value = c.tortieScale;
   u.uWhite.value = c.white;
+  (u.uWhiteD.value as THREE.Vector4).set(g.whiteMuzzle * 2, g.whiteBlaze * 2, g.whiteChest * 2, g.whiteLegs * 2);
+  u.uWhiteN.value = g.whiteNoise * 2;
+  u.uWhiteT.value = g.whiteThroat * 2;
   u.uPoint.value = c.point;
   // 포인트 색은 태어날 때 옅고 자라면서 진해진다
   u.uPointAmt.value = 0.3 + 0.7 * Math.min(1, age * 1.4);
@@ -301,6 +371,7 @@ export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [num
   u.uFurLen.value = (0.0035 + 0.036 * g.furLength * g.furLength) * (0.6 + 0.4 * a) + 0.004 * (1 - a);
   u.uFurFreq.value = 1250 - 500 * g.furLength;
   u.uScale.value = scale;
+  (u.uFurD.value as THREE.Vector4).set(g.furLength, g.furRuff * 2, g.furTail * 2, g.furBelly * 2);
   (u.uEyeC.value as THREE.Vector2).set(0.0152 * tune.eyeGap, 0.001 + tune.eyeY);
   (u.uMuz.value as THREE.Vector3).set(tune.muzzleY, tune.noseSize, tune.muzzleW);
   (u.uNose.value as THREE.Vector3).set(tune.noseY, tune.noseW, tune.noseRound);
@@ -310,7 +381,17 @@ export function applyCoat(mat: CoatMaterial, g: Genome, age: number, headC: [num
   u.uNoseLen.value = tune.noseLen;
   u.uLinerW.value = 0.0009 * tune.linerW; // 눈꺼풀 가장자리(드러난 눈 둘레)에만 붙는 가는 선
   u.uLiner.value = tune.linerDark;
+  {
+    // 형상의 눈물고랑(anatomy.ts)과 같은 자리: 안쪽 눈구석 → 콧대 옆
+    const ex = 0.0152 * tune.eyeGap, ey = 0.001 + tune.eyeY;
+    const wi = 0.0078 * tune.eyeW + 0.0022 * tune.eyeInner, drop = 0.0072 * tune.eyeH * 0.36 * tune.canthus;
+    const ax = ex - wi * 0.95, ay = ey - drop - 0.0005;
+    const bx = ex * 0.42 + 0.0026, by = ey - 0.0165 + tune.muzzleY * 0.4;
+    (u.uTearL.value as THREE.Vector4).set(ax, ay, ax + (bx - ax) * tune.tearLen, ay + (by - ay) * tune.tearLen);
+    (u.uTear.value as THREE.Vector2).set(tune.tearDark, tune.tearLineW);
+  }
   (u.uRing.value as THREE.Vector3).set(tune.ringSize, tune.ringSoft, tune.ringAmt);
+  (u.uEarFur.value as THREE.Vector2).set(tune.earFurBack, tune.earFurIn);
   u.uTick.value = c.pattern === 3 && c.contrast > 0.5 ? 0.28 : 0;
   mat.sheenColor.set(c.ground).lerp(new THREE.Color(1, 1, 1), 0.5);
   mat.sheen = 0.45 + 0.4 * g.furLength;

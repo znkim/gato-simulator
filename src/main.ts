@@ -6,9 +6,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { animateCat, gait, type AnimMode } from './cat/animation';
-import { applyPreset, deletePreset, loadPresets, resetTune, savePreset, saveTune, tune, setBaseToCurrent, clearBase, tuneBase } from './cat/tune';
+import { applyPreset, applyPresetData, deletePreset, loadPresets, makePreset, resetTune, savePreset, saveTune, tune, setBaseToCurrent, clearBase, tuneBase } from './cat/tune';
 import { Cat } from './cat/Cat';
-import { defaultGenome, randomGenome, type Genome } from './cat/genome';
+import { coatColors, defaultGenome, randomGenome, type Genome } from './cat/genome';
 import { exportCatGLB } from './export';
 
 const app = document.getElementById('app')!;
@@ -61,17 +61,96 @@ ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
 
+// ---------------- 바닥 무늬 ----------------
+// 그림 파일 없이 캔버스에 그려서 만든다. 지름 3.2m 바닥에 repeat 번 되풀이된다
+type FloorKind = 'plain' | 'wood' | 'darkwood' | 'carpet' | 'rug';
+const FLOORS: [FloorKind, string][] = [['plain', '기본'], ['wood', '원목'], ['darkwood', '어두운 원목'], ['carpet', '어두운 카펫'], ['rug', '밝은 러그']];
+const floorTex = new Map<FloorKind, THREE.Texture>();
+function makeFloorTexture(kind: FloorKind): THREE.Texture {
+  const S = 1024;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d')!;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  if (kind === 'wood' || kind === 'darkwood') {
+    const dark = kind === 'darkwood';
+    const ROWS = 8, h = S / ROWS;
+    for (let r = 0; r < ROWS; r++) {
+      // 널빤지: 줄마다 이음매 위치를 어긋나게 둔다
+      let x = -rnd() * S * 0.5;
+      while (x < S) {
+        const w = S * (0.45 + rnd() * 0.4);
+        const hue = 26 + rnd() * 8, sat = 38 + rnd() * 14, lit = (dark ? 19 : 52) + rnd() * (dark ? 7 : 10);
+        g.fillStyle = `hsl(${hue} ${sat}% ${lit}%)`;
+        g.fillRect(x, r * h, w, h);
+        // 나뭇결: 길게 흐르는 가는 선
+        for (let i = 0; i < 26; i++) {
+          const y = r * h + rnd() * h, amp = 1 + rnd() * 3, ph = rnd() * 6;
+          g.strokeStyle = `hsla(${hue - 4} ${sat}% ${lit + (rnd() < 0.5 ? -9 : 6)}% / ${0.12 + rnd() * 0.2})`;
+          g.lineWidth = 0.6 + rnd() * 1.4;
+          g.beginPath();
+          for (let px = 0; px <= w; px += 16) g.lineTo(x + px, y + Math.sin(px * 0.012 + ph) * amp);
+          g.stroke();
+        }
+        g.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        g.fillRect(x + w - 1.5, r * h, 2.5, h); // 이음매
+        x += w;
+      }
+      g.fillStyle = 'rgba(0, 0, 0, 0.5)';
+      g.fillRect(0, r * h, S, 2.5);
+    }
+  } else {
+    // 카펫·러그: 짧은 털의 얼룩덜룩한 알갱이와 희미한 짜임
+    const dark = kind === 'carpet';
+    g.fillStyle = dark ? '#2b3039' : '#c9bca8';
+    g.fillRect(0, 0, S, S);
+    const img = g.getImageData(0, 0, S, S);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const px = (i / 4) % S, py = Math.floor(i / 4 / S);
+      const weave = ((px >> 2) + (py >> 2)) % 2 ? 3 : -3;
+      const n = (rnd() - 0.5) * (dark ? 26 : 30) + weave;
+      img.data[i] += n;
+      img.data[i + 1] += n;
+      img.data[i + 2] += n;
+    }
+    g.putImageData(img, 0, 0);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  const rep = kind === 'wood' || kind === 'darkwood' ? 6 : 7; // 널빤지 폭 약 7cm
+  tex.repeat.set(rep, rep);
+  tex.anisotropy = 8;
+  return tex;
+}
+function applyFloor() {
+  const kind = FLOORS.some((f) => f[0] === view.floor) ? (view.floor as FloorKind) : 'plain';
+  const mat = ground.material;
+  if (kind === 'plain') {
+    mat.map = null;
+    mat.color.set('#b9c0c4');
+    mat.roughness = 0.95;
+  } else {
+    if (!floorTex.has(kind)) floorTex.set(kind, makeFloorTexture(kind));
+    mat.map = floorTex.get(kind)!;
+    mat.color.set('#ffffff');
+    mat.roughness = kind === 'wood' || kind === 'darkwood' ? 0.62 : 1;
+  }
+  mat.needsUpdate = true;
+}
+
 // ---------------- 상태 ----------------
 const genome: Genome = defaultGenome();
 const view = {
   age: 1,
   seed: 1,
-  animation: 'idle' as AnimMode,
+  animation: 'rest' as AnimMode,
   speed: 1,
   skeleton: false,
   wireframe: false,
-  pupil: 0.42,
-  autoPupil: true,
+  pupil: 0.8,
+  autoPupil: false,
   fur: true,
   light: 0.7,
   refOpacity: 0.35,
@@ -83,6 +162,9 @@ const view = {
   hideCat: false,
   autoFrame: true,
   jawOpen: 0, // 입 벌려 보기 (0..1)
+  tongueOut: 0, // 혀 내밀어 보기 (0..1)
+  blink: 0, // 눈 감아 보기 (0..1)
+  floor: 'darkwood', // 바닥 무늬
 };
 
 const cat = new Cat(genome, view.age);
@@ -111,6 +193,13 @@ function ageLabel(a: number) {
 }
 
 function updateInfo() {
+  noseUi.color = '#' + new THREE.Color(coatColors(genome).nose).getHexString();
+  noseColorCtrl.updateDisplay();
+  const cc = coatColors(genome);
+  coatUi.ground = '#' + new THREE.Color(cc.ground).getHexString();
+  coatUi.mark = '#' + new THREE.Color(cc.mark).getHexString();
+  groundCtrl.updateDisplay();
+  markCtrl.updateDisplay();
   const s = cat.stats;
   info.innerHTML =
     `<b>${cat.coatName}</b><br>` +
@@ -184,6 +273,7 @@ const ICONS: Record<string, string> = {
   save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
 };
 ICONS.dice = '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9v.2M15 15v.2M15 9v.2M9 15v.2M12 12v.2"/>';
+ICONS.grid = '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l16 9M20 7.5l-16 9M12 3v18"/>';
 ICONS.down = '<path d="M5 9l7 7 7-7"/>';
 ICONS.chevron = '<path d="M9 5l7 7-7 7"/>';
 const iconEl = (name: string) => {
@@ -274,6 +364,7 @@ fGen.add(tuneActions, 'setBase').name('지금 값을 기준(슬라이더 가운�
 fGen.add(tuneActions, 'clearBase').name('기준값을 처음 상태로');
 
 const tEye = withIcon(fTune.addFolder('눈'), 'eye');
+tEye.add(view, 'blink', 0, 1, 0.01).name('눈 감아 보기 (확인용)');
 tEye.add(tune, 'eyeGap', 0.6, 1.5, 0.01).name('미간 거리').onChange(tuneChanged);
 tEye.add(tune, 'eyeY', -0.012, 0.012, mm).name('눈 높이').onChange(tuneChanged);
 tEye.add(tune, 'eyeW', 0.5, 1.8, 0.01).name('눈 가로 크기').onChange(tuneChanged);
@@ -288,12 +379,16 @@ tEye.add(tune, 'lidLow', 0.4, 1.6, 0.01).name('아랫꺼풀 깊이').onChange(tu
 tEye.add(tune, 'orbit', 0, 2, 0.01).name('안와 깊이').onChange(tuneChanged);
 tEye.add(tune, 'orbitSize', 0.6, 1.6, 0.01).name('안와 넓이').onChange(tuneChanged);
 tEye.add(tune, 'tearTrough', 0, 1.5, 0.01).name('눈물고랑 (눈 → 코 옆)').onChange(tuneChanged);
+tEye.add(tune, 'irisSize', 0.55, 1.2, 0.01).name('눈동자(홍채) 크기').onChange(tuneChanged);
 tEye.add(tune, 'gaze', -0.2, 0.2, 0.005).name('시선 모음 (+ 안쪽)').onChange(tuneChanged);
 tEye.add(tune, 'eyeDepth', -0.004, 0.004, 0.0002).name('눈알 앞뒤').onChange(tuneChanged);
 tEye.add(tune, 'brow', 0.2, 1.8, 0.01).name('눈썹뼈').onChange(tuneChanged);
 tEye.add(tune, 'ringSize', 0.4, 2.5, 0.01).name('눈 주위 밝은 털: 넓이').onChange(tuneChanged);
 tEye.add(tune, 'ringSoft', 0.1, 3, 0.01).name('눈 주위 밝은 털: 퍼짐').onChange(tuneChanged);
 tEye.add(tune, 'ringAmt', 0, 1.25, 0.01).name('눈 주위 밝은 털: 밝기').onChange(tuneChanged);
+tEye.add(tune, 'tearDark', 0, 1.5, 0.01).name('눈물 자국 (눈 → 콧대 옆): 진하기').onChange(tuneChanged);
+tEye.add(tune, 'tearLineW', 0.3, 3, 0.01).name('눈물 자국: 굵기').onChange(tuneChanged);
+tEye.add(tune, 'tearLen', 0.2, 1.6, 0.01).name('눈물 자국: 길이').onChange(tuneChanged);
 tEye.add(tune, 'linerW', 0.2, 3, 0.01).name('눈 테두리: 두께').onChange(tuneChanged);
 tEye.add(tune, 'linerDark', 0, 1, 0.01).name('눈 테두리: 진하기').onChange(tuneChanged);
 const tHead = withIcon(fTune.addFolder('얼굴형 (두상)'), 'face');
@@ -307,15 +402,33 @@ const tMuz = withIcon(fTune.addFolder('주둥이'), 'muzzle');
 tMuz.add(tune, 'muzzleY', -0.012, 0.012, mm).name('주둥이 높이').onChange(tuneChanged);
 tMuz.add(tune, 'muzzleZ', -0.012, 0.012, mm).name('주둥이 앞뒤').onChange(tuneChanged);
 tMuz.add(tune, 'muzzleW', 0.6, 1.6, 0.01).name('주둥이 폭').onChange(tuneChanged);
-tMuz.add(tune, 'bridgeW', 0.6, 1.6, 0.01).name('콧등 폭').onChange(tuneChanged);
 tMuz.add(tune, 'chin', 0.5, 1.6, 0.01).name('턱 크기').onChange(tuneChanged);
 const tNose = withIcon(fTune.addFolder('코'), 'nose');
+tNose.add(tune, 'bridgeW', 0.4, 1.8, 0.01).name('콧대 굵기 (눈 사이)').onChange(tuneChanged);
+tNose.add(tune, 'bridgeTip', 0.4, 1.8, 0.01).name('콧대 굵기 (코끝)').onChange(tuneChanged);
+tNose.add(tune, 'bridgeH', -0.006, 0.006, 0.0002).name('콧대 높이').onChange(tuneChanged);
+// 코 색: 고르면 그 색으로 고정되고, "자동"을 누르면 다시 털색 유전자를 따른다
+const noseUi = {
+  color: '#000000',
+  auto: () => {
+    genome.noseColor = '';
+    coatChanged();
+    commitHistory();
+  },
+};
+const noseColorCtrl = tNose.addColor(noseUi, 'color').name('코 색').onChange((v: string) => {
+  genome.noseColor = v;
+  cat.updateCoat();
+});
+tNose.add(noseUi, 'auto').name('코 색 자동 (털색 따라)');
 tNose.add(tune, 'noseSize', 0.5, 2, 0.01).name('코 크기').onChange(tuneChanged);
 tNose.add(tune, 'noseW', 0.5, 1.8, 0.01).name('코 폭').onChange(tuneChanged);
 tNose.add(tune, 'noseY', -0.008, 0.008, 0.0002).name('코 높이 (코만)').onChange(tuneChanged);
 tNose.add(tune, 'noseZ', -0.008, 0.008, 0.0002).name('코 앞뒤 (코만)').onChange(tuneChanged);
 tNose.add(tune, 'noseRound', 0, 1, 0.01).name('코 모양 (역삼각 ↔ 둥글게)').onChange(tuneChanged);
-tNose.add(tune, 'noseBulge', 0.4, 2.5, 0.01).name('코 볼록함').onChange(tuneChanged);
+tNose.add(tune, 'noseBulge', 0.4, 2.5, 0.01).name('코 볼록함 (밑바탕)').onChange(tuneChanged);
+tNose.add(tune, 'noseThick', 0, 2.5, 0.01).name('코 가죽 두께').onChange(tuneChanged);
+tNose.add(tune, 'nostril', 0, 2, 0.01).name('콧구멍 크기').onChange(tuneChanged);
 tNose.add(tune, 'noseLen', 0.5, 2.5, 0.01).name('코 길이 (아래로)').onChange(tuneChanged);
 tNose.add(tune, 'noseT', 0, 1, 0.01).name('T자 정도 (꽉 참 ↔ T자)').onChange(tuneChanged);
 tNose.add(tune, 'noseCurl', 0, 1.5, 0.01).name('윗부분 말림').onChange(tuneChanged);
@@ -328,6 +441,7 @@ tMouth.add(tune, 'philFlare', 0, 1, 0.01).name('인중 모양 (일자 ↔ 벌어
 tMouth.add(tune, 'mouthDark', 0, 1.6, 0.01).name('인중 진하기').onChange(tuneChanged);
 const tLip = withIcon(fTune.addFolder('입 (윗입술 / 아랫입)'), 'mouth');
 tLip.add(view, 'jawOpen', 0, 1, 0.01).name('입 벌려 보기 (확인용)');
+tLip.add(view, 'tongueOut', 0, 1, 0.01).name('혀 내밀어 보기 (확인용)');
 tLip.add(tune, 'lipFull', 0.5, 1.8, 0.01).name('윗입술 볼록함').onChange(tuneChanged);
 tLip.add(tune, 'lipCleft', 0, 3, 0.01).name('윗입술 가운데 갈라짐').onChange(tuneChanged);
 tLip.add(tune, 'lipDrop', -0.004, 0.006, 0.0002).name('윗입술 처짐').onChange(tuneChanged);
@@ -339,10 +453,15 @@ tLip.add(tune, 'lowLipZ', -0.008, 0.008, 0.0002).name('아랫입 앞뒤 위치')
 tLip.add(tune, 'lowLipBump', 0, 2.5, 0.01).name('아랫입 가운데 볼록함').onChange(tuneChanged);
 const tEar = withIcon(fTune.addFolder('귀'), 'ear');
 tEar.add(tune, 'earH', 0.6, 1.6, 0.01).name('귀 높이').onChange(tuneChanged);
-tEar.add(tune, 'earW', 0.6, 1.6, 0.01).name('귀 밑동 폭').onChange(tuneChanged);
+tEar.add(tune, 'earW', 0.4, 2, 0.01).name('귀 가로폭').onChange(tuneChanged);
+tEar.add(tune, 'earTipW', 0.5, 2, 0.01).name('귀 끝 폭 (뾰족 ↔ 뭉툭)').onChange(tuneChanged);
 tEar.add(tune, 'earTilt', -0.4, 0.5, 0.01).name('귀 벌어짐').onChange(tuneChanged);
+tEar.add(tune, 'earFurBack', 0, 2, 0.01).name('귀 뒷면 털').onChange(tuneChanged);
+tEar.add(tune, 'earFurIn', 0, 2.5, 0.01).name('귀 안쪽 긴 털').onChange(tuneChanged);
 tEar.add(tune, 'earX', -0.012, 0.012, mm).name('귀 위치 좌우').onChange(tuneChanged);
 tEar.add(tune, 'earY', -0.012, 0.012, mm).name('귀 위치 높이').onChange(tuneChanged);
+tEar.add(tune, 'earZ', -0.016, 0.016, mm).name('귀 위치 앞뒤').onChange(tuneChanged);
+tEar.add(tune, 'earYaw', -0.8, 0.8, 0.01).name('귀 방향 (옆 ↔ 앞)').onChange(tuneChanged);
 
 // 골격: 머리통 · 목(경추) · 척추의 위치와 길이
 const tBone = withIcon(fTune.addFolder('골격 (머리통 / 목 / 척추)'), 'bone');
@@ -367,29 +486,73 @@ fEar.add(genome, 'tailLength', 0, 1, 0.01).name('꼬리 길이 (밥테일 ↔ �
 fEar.add(genome, 'tailThickness', 0, 1, 0.01).name('꼬리 굵기').onChange(shapeChanged);
 
 const fCoat = withIcon(gui.addFolder('털 / 무늬'), 'coat');
+// 자주 쓰는 털색 조합을 한 번에 고른다. 고른 뒤 아래 항목으로 더 다듬을 수 있다
+type CoatLook = Partial<Pick<Genome, 'eumelanin' | 'dilute' | 'orange' | 'agouti' | 'tabby' | 'silver' | 'white' | 'colorpoint'>>;
+const solid: CoatLook = { eumelanin: 'black', dilute: false, orange: 'none', agouti: false, silver: false, white: 0, colorpoint: false };
+const COAT_LOOKS: Record<string, CoatLook> = {
+  '검정 (올블랙)': solid,
+  '턱시도 (검정 + 흰 가슴·발)': { ...solid, white: 0.42 },
+  '젖소 (흰 바탕 + 검정 얼룩)': { ...solid, white: 0.7 },
+  '회색 (블루)': { ...solid, dilute: true },
+  '고등어 태비': { ...solid, agouti: true, tabby: 'mackerel' },
+  '고등어 + 흰 양말': { ...solid, agouti: true, tabby: 'mackerel', white: 0.4 },
+  '실버 태비': { ...solid, agouti: true, tabby: 'classic', silver: true },
+  '치즈 (오렌지 태비)': { ...solid, orange: 'orange', agouti: true, tabby: 'mackerel' },
+  '치즈 + 흰색': { ...solid, orange: 'orange', agouti: true, tabby: 'mackerel', white: 0.45 },
+  '삼색 (캘리코)': { ...solid, orange: 'tortie', white: 0.55 },
+  '카오스 (토티)': { ...solid, orange: 'tortie' },
+  '샴 (포인트)': { ...solid, colorpoint: true },
+  '올 화이트': { ...solid, white: 1 },
+};
+const coatUi = {
+  look: '',
+  ground: '#000000',
+  mark: '#000000',
+  auto: () => {
+    genome.groundColor = '';
+    genome.markColor = '';
+    coatChanged();
+    commitHistory();
+  },
+};
+fCoat.add(coatUi, 'look', ['', ...Object.keys(COAT_LOOKS)]).name('빠른 선택').onChange((name: string) => {
+  const look = COAT_LOOKS[name];
+  if (!look) return;
+  Object.assign(genome, look, { groundColor: '', markColor: '', markStrength: 0.5 });
+  fCoat.controllersRecursive().forEach((c) => c.updateDisplay());
+  coatChanged();
+});
+// 색 직접 고르기: 고르면 그 색으로 고정되고, "자동"을 누르면 다시 유전자를 따른다
+const groundCtrl = fCoat.addColor(coatUi, 'ground').name('바탕색 (직접)').onChange((v: string) => {
+  genome.groundColor = v;
+  cat.updateCoat();
+});
+const markCtrl = fCoat.addColor(coatUi, 'mark').name('무늬색 · 단색 몸 색 (직접)').onChange((v: string) => {
+  genome.markColor = v;
+  cat.updateCoat();
+});
+fCoat.add(coatUi, 'auto').name('털색 자동 (유전자 따라)');
+fCoat.add(genome, 'markStrength', 0, 1, 0.01).name('무늬 진하기').onChange(coatChanged);
 fCoat.add(genome, 'furLength', 0, 1, 0.01).name('털 길이 (단모 ↔ 장모)').onChange(shapeChanged);
+fCoat.add(genome, 'furRuff', 0, 1, 0.01).name('장모: 목 갈기 · 가슴 털').onChange(coatChanged);
+fCoat.add(genome, 'furTail', 0, 1, 0.01).name('장모: 꼬리 술').onChange(coatChanged);
+fCoat.add(genome, 'furBelly', 0, 1, 0.01).name('장모: 배 · 뒷다리 털').onChange(coatChanged);
 fCoat.add(genome, 'eumelanin', { 블랙: 'black', 초콜릿: 'chocolate', 시나몬: 'cinnamon' }).name('기본 색소').onChange(coatChanged);
 fCoat.add(genome, 'dilute').name('희석 (블루/크림)').onChange(coatChanged);
 fCoat.add(genome, 'orange', { 없음: 'none', '오렌지(치즈)': 'orange', '카오스/삼색': 'tortie' }).name('오렌지 유전자').onChange(coatChanged);
 fCoat.add(genome, 'agouti').name('태비 무늬 발현').onChange(coatChanged);
 fCoat.add(genome, 'tabby', { 고등어: 'mackerel', 클래식: 'classic', 스팟: 'spotted', 틱: 'ticked' }).name('태비 종류').onChange(coatChanged);
 fCoat.add(genome, 'silver').name('실버').onChange(coatChanged);
-fCoat.add(genome, 'white', 0, 1, 0.01).name('흰색 얼룩').onChange(coatChanged);
+fCoat.add(genome, 'white', 0, 1, 0.01).name('흰색 얼룩 (전체 양)').onChange(coatChanged);
+fCoat.add(genome, 'whiteMuzzle', 0, 1, 0.01).name('흰색 퍼짐: 주둥이 · 턱').onChange(coatChanged);
+fCoat.add(genome, 'whiteBlaze', 0, 1, 0.01).name('흰색 퍼짐: 콧등 → 이마').onChange(coatChanged);
+fCoat.add(genome, 'whiteThroat', 0, 1, 0.01).name('흰색 퍼짐: 목 앞 (턱 ↔ 가슴 잇기)').onChange(coatChanged);
+fCoat.add(genome, 'whiteChest', 0, 1, 0.01).name('흰색 퍼짐: 가슴').onChange(coatChanged);
+fCoat.add(genome, 'whiteLegs', 0, 1, 0.01).name('흰색 퍼짐: 발 · 다리 · 배').onChange(coatChanged);
+fCoat.add(genome, 'whiteNoise', 0, 1, 0.01).name('흰색 경계 (매끈 ↔ 얼룩덜룩)').onChange(coatChanged);
 fCoat.add(genome, 'colorpoint').name('컬러포인트 (샴)').onChange(coatChanged);
 fCoat.add(genome, 'patternSeed', 0, 99999, 1).name('무늬 시드').onChange(coatChanged);
 
-const fView = withIcon(gui.addFolder('리깅 / 보기'), 'camera');
-fView.add(view, 'light', 0, 1, 0.01).name('조명 밝기').onChange(applyLight);
-fView.add(view, 'autoPupil').name('동공 자동 (조명 반응)').listen();
-fView.add(view, 'speed', 0.2, 2.5, 0.05).name('걷기 속도');
-fView.add(view, 'pupil', 0, 1, 0.01).name('동공 크기 (수동)').listen().onChange((v: number) => {
-  view.autoPupil = false; // 직접 만지면 수동으로 전환
-  cat.setPupil(v);
-});
-fView.add(view, 'skeleton').name('골격 표시').onChange(refreshHelpers);
-fView.add(view, 'wireframe').name('와이어프레임').onChange(refreshHelpers);
-fView.add(view, 'autoFrame').name('크기 변화 시 카메라 따라가기');
-fView.add(actions, 'exportGLB').name('GLB 내보내기 (메시+리그)');
 
 // ---------------- 참고 모델 오버레이 ----------------
 // 실제 고양이 3D 모델(GLB)을 반투명하게 겹쳐 놓고 비율을 맞추는 용도
@@ -509,13 +672,14 @@ const PARTS: [string, GUI, string, string][] = [
   ['gen', fGen, 'dice', '기본'], ['body', fBody, 'body', '체형'], ['head', fHead, 'face', '머리 · 얼굴'],
   ['eye', tEye, 'eye', '눈'], ['shape', tHead, 'face', '얼굴형'], ['muzzle', tMuz, 'muzzle', '주둥이'], ['nose', tNose, 'nose', '코'],
   ['philtrum', tMouth, 'philtrum', '인중'], ['mouth', tLip, 'mouth', '입'], ['ear', tEar, 'ear', '귀'], ['bone', tBone, 'bone', '골격'],
-  ['tail', fEar, 'tail', '귀 · 꼬리'], ['coat', fCoat, 'coat', '털 · 무늬'], ['view', fView, 'camera', '보기'], ['ref', fRef, 'ref', '참고 모델'],
+  ['tail', fEar, 'tail', '귀 · 꼬리'], ['coat', fCoat, 'coat', '털 · 무늬'], ['ref', fRef, 'ref', '참고 모델'],
 ];
 fTune.domElement.classList.add('bare'); // 부위 묶음을 감싸는 껍데기일 뿐이라 제목을 숨긴다
 let partOpen: string | null = null;
 const chipBtns = PARTS.map(([key, , icon, label]) => {
   const btn = iconBtn(icon, label, chipsEl);
   btn.onclick = () => selectPart(partOpen === key ? null : key);
+  if (key === 'ref') btn.style.display = 'none'; // 참고 모델은 오른쪽 보기 메뉴에서 연다
   return btn;
 });
 function selectPart(key: string | null) {
@@ -526,6 +690,7 @@ function selectPart(key: string | null) {
   cardEl.classList.toggle('open', partOpen !== null);
   chipBtns.forEach((btn, i) => btn.classList.toggle('on', PARTS[i][0] === partOpen));
   store('gato-part', partOpen ?? '');
+  syncSide();
   applyViewShift();
 }
 /** 카드가 열려 있으면 고양이가 카드에 가리지 않게 화면 중심을 오른쪽으로 민다 */
@@ -536,18 +701,145 @@ function applyViewShift() {
   else camera.clearViewOffset();
 }
 
+// 케이스에 담는 상태: 고양이를 다시 만드는 데 필요한 전부 (유전자, 나이, 자세, 보기 설정). 부위 조정값은 tune 쪽에서 같이 저장된다
+const VIEW_KEYS = ['age', 'seed', 'animation', 'speed', 'pupil', 'autoPupil', 'fur', 'light', 'floor'] as const;
+function caseState(): Record<string, unknown> {
+  const v: Record<string, unknown> = {};
+  for (const k of VIEW_KEYS) v[k] = view[k];
+  return { genome: { ...genome }, view: v };
+}
+function restoreCase(state: Record<string, unknown>) {
+  // 예전 케이스(조정값만 있음)는 유전자·나이를 건드리지 않는다
+  const g = state.genome as Record<string, unknown> | undefined;
+  if (g) {
+    const base = defaultGenome() as unknown as Record<string, unknown>;
+    for (const k of Object.keys(base)) if (typeof g[k] === typeof base[k]) base[k] = g[k]; // 나중에 추가된 유전자는 기본값
+    Object.assign(genome, base);
+  }
+  const v = state.view as Record<string, unknown> | undefined;
+  if (v) for (const k of VIEW_KEYS) if (typeof v[k] === typeof view[k]) (view as Record<string, unknown>)[k] = v[k];
+  gui.controllersRecursive().forEach((c) => c.updateDisplay());
+  applyLight();
+  applyFloor();
+  cat.setPupil(view.pupil);
+  syncFur();
+  syncPose();
+  shapeChanged();
+  commitHistory();
+}
+
 // 오른쪽 위: 털 켜기/끄기, 케이스(이름 붙여 이 PC 브라우저에 보관), 저장
 const topEl = document.getElementById('top')!;
-const furBtn = iconBtn('fur', '', topEl);
-const syncFur = () => {
-  furBtn.lastElementChild!.textContent = view.fur ? '털 켜짐' : '털 꺼짐';
-  furBtn.classList.toggle('off', !view.fur);
+// ---------------- 오른쪽 보기 메뉴: 보는 방법에 관한 것(켜고 끄기, 시점, 조명, 내보내기)을 한곳에 모은다 ----------------
+const sideEl = document.getElementById('side')!;
+const sideToggle = iconBtn('camera', '보기', sideEl);
+sideToggle.classList.add('toggle');
+sideToggle.append(iconEl('down'));
+const sideBody = el('div', '', sideEl);
+sideBody.className = 'body';
+const sideGroup = (title: string, cls: string) => {
+  el('h4', title, sideBody);
+  const g = el('div', '', sideBody);
+  g.className = cls;
+  return g;
 };
-furBtn.onclick = () => {
-  view.fur = !view.fur;
-  syncFur();
-  refreshHelpers();
+// 켜고 끄기
+const togglesEl = sideGroup('표시', 'grid');
+type ViewFlag = 'fur' | 'skeleton' | 'wireframe' | 'autoPupil' | 'autoFrame';
+const TOGGLES: [ViewFlag, string, string, () => void][] = [
+  ['fur', 'fur', '털 · 수염', refreshHelpers], ['skeleton', 'bone', '골격', refreshHelpers], ['wireframe', 'grid', '와이어', refreshHelpers],
+  ['autoPupil', 'eye', '동공 자동', () => {}], ['autoFrame', 'camera', '크기 따라가기', () => {}],
+];
+const toggleBtns = TOGGLES.map(([key, icon, label, apply]) => {
+  const btn = iconBtn(icon, label, togglesEl);
+  btn.onclick = () => {
+    view[key] = !view[key];
+    syncSide();
+    apply();
+  };
+  return btn;
+});
+// 시점: 거리와 보는 곳은 그대로 두고 방향만 바꾼다
+const viewsEl = sideGroup('시점', 'row');
+const VIEWS: [string, [number, number, number]][] = [['앞', [0, 0.06, 1]], ['옆', [-1, 0.06, 0]], ['뒤', [0, 0.06, -1]], ['위', [0, 1, 0.02]], ['비스듬히', [0.62, 0.3, 0.72]]];
+for (const [label, dir] of VIEWS) {
+  el('button', label, viewsEl).onclick = () => {
+    const d = camera.position.distanceTo(controls.target);
+    camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...dir).normalize(), d);
+  };
+}
+el('button', '전체 보기', viewsEl).onclick = () => {
+  const keep = view.autoFrame;
+  view.autoFrame = true;
+  frameCamera();
+  view.autoFrame = keep;
 };
+// 바닥 무늬
+const floorEl = sideGroup('바닥', 'row');
+const floorBtns = FLOORS.map(([kind, label]) => {
+  const btn = el('button', label, floorEl);
+  btn.onclick = () => {
+    view.floor = kind;
+    store('gato-floor', kind);
+    applyFloor();
+    syncSide();
+  };
+  return btn;
+});
+// 슬라이더
+const slidersEl = sideGroup('조명 · 움직임', 'sliders');
+const sideSlider = (label: string, key: 'light' | 'speed' | 'pupil', min: number, max: number, onInput: (v: number) => void) => {
+  const row = el('label', label, slidersEl);
+  const input = el('input', '', row);
+  input.type = 'range';
+  input.min = String(min);
+  input.max = String(max);
+  input.step = '0.01';
+  input.oninput = () => {
+    view[key] = Number(input.value);
+    onInput(view[key]);
+  };
+  return input;
+};
+const lightIn = sideSlider('조명 밝기', 'light', 0, 1, applyLight);
+const speedIn = sideSlider('움직임 속도', 'speed', 0.2, 2.5, () => {});
+const pupilIn = sideSlider('동공 크기', 'pupil', 0, 1, (v) => {
+  view.autoPupil = false; // 직접 만지면 수동으로 전환
+  cat.setPupil(v);
+  syncSide();
+});
+// 내보내기 · 참고
+const outEl = sideGroup('내보내기 · 참고', 'grid');
+iconBtn('camera', '화면 캡처', outEl).onclick = () => {
+  renderer.render(scene, camera);
+  renderer.domElement.toBlob((blob) => {
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cat-${Date.now()}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+};
+iconBtn('save', 'GLB 내보내기', outEl).onclick = actions.exportGLB;
+const refBtn = iconBtn('ref', '참고 모델', outEl);
+refBtn.onclick = () => selectPart(partOpen === 'ref' ? null : 'ref');
+function syncSide() {
+  toggleBtns.forEach((btn, i) => btn.classList.toggle('on', view[TOGGLES[i][0]]));
+  floorBtns.forEach((btn, i) => btn.classList.toggle('on', FLOORS[i][0] === view.floor));
+  lightIn.value = String(view.light);
+  speedIn.value = String(view.speed);
+  if (document.activeElement !== pupilIn) pupilIn.value = String(view.pupil);
+  refBtn.classList.toggle('on', partOpen === 'ref');
+}
+const syncFur = syncSide;
+const setSide = (open: boolean) => {
+  sideEl.classList.toggle('closed', !open);
+  sideToggle.setAttribute('aria-expanded', String(open));
+  store('gato-side-open', open ? '1' : '0');
+};
+sideToggle.onclick = () => setSide(sideEl.classList.contains('closed'));
 const caseBtn = iconBtn('down', '케이스 1', topEl);
 caseBtn.classList.add('rev');
 const saveBtn = iconBtn('save', '저장', topEl);
@@ -583,21 +875,53 @@ saveBtn.onclick = () => {
     return;
   }
   const existed = name in loadPresets();
-  savePreset(name);
+  savePreset(name, caseState());
   refreshCases(name);
   info.innerHTML = `<b>케이스 "${name}" ${existed ? '덮어썼습니다' : '저장했습니다'}</b>`;
 };
 loadBtn.onclick = () => {
   const name = caseSelect.value;
-  if (!name || !applyPreset(name)) return;
+  const state = name ? applyPreset(name) : null;
+  if (!state) return;
   caseName.value = name;
   syncCaseLabel();
-  fTune.controllersRecursive().forEach((c) => c.updateDisplay());
-  shapeChanged();
-  commitHistory();
+  restoreCase(state);
   popEl.classList.remove('open');
   info.innerHTML = `<b>케이스 "${name}" 불러왔습니다</b>`;
 };
+// 파일로 내보내기 / 가져오기: 다른 PC·브라우저로 옮기거나 따로 보관할 때
+const fileRow = el('div', '', popEl);
+const exportBtn = el('button', '파일로 저장', fileRow);
+const importBtn = el('button', '파일 열기', fileRow);
+exportBtn.onclick = () => {
+  const name = caseName.value.trim() || '고양이';
+  const url = URL.createObjectURL(new Blob([JSON.stringify(makePreset(caseState()), null, 1)], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${name}.gato.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+const caseFile = document.createElement('input');
+caseFile.type = 'file';
+caseFile.accept = '.json,application/json';
+caseFile.addEventListener('change', async () => {
+  const file = caseFile.files?.[0];
+  caseFile.value = '';
+  if (!file) return;
+  try {
+    const state = applyPresetData(JSON.parse(await file.text()));
+    if (!state) throw new Error('형식이 다릅니다');
+    caseName.value = file.name.replace(/(\.gato)?\.json$/i, '');
+    syncCaseLabel();
+    restoreCase(state);
+    popEl.classList.remove('open');
+    info.innerHTML = `<b>파일 "${file.name}" 불러왔습니다</b>`;
+  } catch (e) {
+    info.innerHTML = `<b>파일을 읽지 못했습니다</b><br>${String(e)}`;
+  }
+});
+importBtn.onclick = () => caseFile.click();
 delBtn.onclick = () => {
   const name = caseSelect.value;
   if (!name) return;
@@ -649,9 +973,15 @@ if (params.has('seed')) {
 if (params.has('age')) view.age = Number(params.get('age'));
 if (params.has('fur')) genome.furLength = Number(params.get('fur'));
 if (params.has('white')) genome.white = Number(params.get('white'));
+if (params.has('ear')) genome.earType = params.get('ear') as Genome['earType'];
+if (params.has('look') && COAT_LOOKS[params.get('look')!]) Object.assign(genome, COAT_LOOKS[params.get('look')!]);
 if (params.has('anim')) view.animation = params.get('anim') as AnimMode;
 if (params.has('light')) view.light = Number(params.get('light'));
+view.floor = params.get('floor') ?? localStorage.getItem('gato-floor') ?? view.floor;
+applyFloor();
 if (params.has('jaw')) view.jawOpen = Number(params.get('jaw'));
+if (params.has('tongue')) view.tongueOut = Number(params.get('tongue'));
+if (params.has('blink')) view.blink = Number(params.get('blink'));
 if (params.get('nofur') === '1') view.fur = false; // 털·수염 없이 (윤곽 비교용)
 if (params.has('pupil')) {
   view.autoPupil = false;
@@ -666,7 +996,7 @@ if (params.has('tune')) {
   }
 }
 applyLight();
-if (params.has('seed') || params.has('age') || params.has('fur') || params.has('white') || params.has('tune')) {
+if (params.has('seed') || params.has('age') || params.has('fur') || params.has('white') || params.has('tune') || params.has('ear') || params.has('look')) {
   gui.controllersRecursive().forEach((c) => c.updateDisplay());
   rebuild(false);
 }
@@ -691,6 +1021,7 @@ syncPose();
 // 지난번에 보던 부위와 자세 막대 상태를 되살린다. ?part=eye, ?poses=0 으로 지정할 수도 있다 (촬영용)
 selectPart(params.get('part') ?? localStorage.getItem('gato-part'));
 setPoses((params.get('poses') ?? localStorage.getItem('gato-poses-open')) !== '0');
+setSide((params.get('side') ?? localStorage.getItem('gato-side-open')) !== '0');
 // ?ref=/ref/Cat.glb 로 참고 모델을 바로 겹친다 (비교 촬영용). refo=불투명도, refs=크기, refy/refz=위치
 if (params.has('ref')) {
   if (params.has('refo')) view.refOpacity = Number(params.get('refo'));
@@ -792,11 +1123,14 @@ renderer.setAnimationLoop(() => {
   if (view.autoPupil) {
     view.pupil += (pupilForLight(view.light) - view.pupil) * (1 - Math.exp(-dt * 3));
     cat.setPupil(view.pupil);
+    pupilIn.value = String(view.pupil);
   }
   animateCat(cat, view.animation, t, view.speed, !params.has('freeze'));
   updatePrints(dt);
   if (params.has('gaitdbg')) info.textContent = `각도 ${gait.amp.toFixed(3)} · 자국 오차 ${(gait.miss * 1000).toFixed(1)}mm · 속도 ${gait.speed.toFixed(2)}m/s · 자국 ${prints.length}개`;
   cat.bones.jaw.rotation.x += view.jawOpen * 0.55; // 아래턱(jaw 본)을 돌려 입을 벌린다
+  if (view.tongueOut > 0) cat.setTongue(view.tongueOut);
+  if (view.blink > 0) cat.setBlink(view.blink);
   controls.update();
   renderer.render(scene, camera);
 });
