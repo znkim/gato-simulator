@@ -6,7 +6,21 @@ import * as THREE from 'three';
 import { PAW_H, TAIL_BONES } from './rig';
 import type { Cat } from './Cat';
 
-export type AnimMode = 'rest' | 'idle' | 'walk' | 'run' | 'sit' | 'loaf' | 'groom' | 'belly' | 'side' | 'stretch';
+export type AnimMode =
+  | 'rest' | 'idle' | 'walk' | 'run' | 'sit' | 'loaf' | 'groom' | 'belly' | 'side' | 'stretch'
+  | 'look' | 'stand' | 'crouch' | 'yawn' | 'meow' | 'arch' | 'sleep';
+
+/** 시선: target = 바라볼 곳(월드 좌표, 보통 카메라 위치), on = 어느 자세에서든 그쪽을 보게 한다 ('look'·'meow' 는 꺼져 있어도 본다) */
+export interface Gaze { target: THREE.Vector3; on: boolean }
+
+// 자세가 정하는 표정 (오버레이가 읽는다). 자세 함수가 매 프레임 다시 적는다
+const face = { blink: 0, earBack: 0 };
+const smooth01 = (x: number) => {
+  const k = Math.min(1, Math.max(0, x));
+  return k * k * (3 - 2 * k);
+};
+/** 0 → 1 → 0 사다리꼴: a~b 에서 올라가고 c~d 에서 내려온다 */
+const pulse = (x: number, a: number, b: number, c: number, d: number) => smooth01((x - a) / (b - a)) * (1 - smooth01((x - c) / (d - c)));
 
 const TAU = Math.PI * 2;
 const tmp = new THREE.Vector3();
@@ -239,32 +253,55 @@ function poseBelly(cat: Cat, wig: number) {
 }
 
 /** 옆으로 누운 자세: 오른쪽 옆구리를 바닥에 대고 다리를 옆으로 뻗는다 */
-function poseSide(cat: Cat) {
+function poseSide(cat: Cat, asleep = false) {
   const b = cat.bones;
   const P = cat.proportions;
+  const c = asleep ? 3 : 1; // 잘 때는 몸을 더 만다
   b.hips.rotation.z = Math.PI / 2 - 0.08;
-  b.spine1.rotation.x = 0.05;
-  b.spine2.rotation.x = 0.06;
-  b.spine3.rotation.x = 0.06;
-  b.chest.rotation.x = 0.04;
-  b.neck1.rotation.x = -0.15;
-  b.head.rotation.x = 0.2;
-  b.head.rotation.z = -0.25; // 머리를 조금 든다
-  b.neck2.rotation.z = -0.2;
+  b.spine1.rotation.x = 0.05 * c;
+  b.spine2.rotation.x = 0.06 * c;
+  b.spine3.rotation.x = 0.06 * c;
+  b.chest.rotation.x = 0.04 * c;
+  if (asleep) {
+    // 머리를 바닥에 내려놓고 턱을 가슴 쪽으로 당긴다
+    b.neck1.rotation.x = 0.2;
+    b.neck2.rotation.x = 0.2;
+    b.head.rotation.x = 0.3;
+    b.head.rotation.z = 0.06;
+    face.blink = 1;
+  } else {
+    b.neck1.rotation.x = -0.15;
+    b.head.rotation.x = 0.2;
+    b.head.rotation.z = -0.25; // 머리를 조금 든다
+    b.neck2.rotation.z = -0.2;
+  }
   for (const sd of ['.L', '.R']) {
     const up = sd === '.L'; // 위에 놓인 쪽 다리
-    b['upperArm' + sd].rotation.x = up ? -0.5 : -0.25;
     b['upperArm' + sd].rotation.z = up ? -0.42 : 0.05; // 위쪽 다리는 바닥으로 늘어진다
+    b['thigh' + sd].rotation.z = up ? -0.42 : 0.05;
+    b['hindPaw' + sd].rotation.x = 0.5;
+    if (asleep) {
+      // 잘 때는 다리를 뻗지 않고 접어서 몸 쪽으로 당긴다: 앞발은 턱 밑, 무릎은 배 쪽
+      b['upperArm' + sd].rotation.x = up ? 0.25 : 0.4;
+      b['forearm' + sd].rotation.x = up ? -1.5 : -1.75;
+      b['carpus' + sd].rotation.x = 1.0;
+      b['thigh' + sd].rotation.x = up ? -0.85 : -0.7;
+      b['shin' + sd].rotation.x = up ? 0.9 : 0.8;
+      b['hock' + sd].rotation.x = -0.7;
+      continue;
+    }
+    b['upperArm' + sd].rotation.x = up ? -0.5 : -0.25;
     b['forearm' + sd].rotation.x = up ? -0.35 : -0.2;
     b['carpus' + sd].rotation.x = 0.6;
     b['thigh' + sd].rotation.x = up ? -0.35 : -0.1;
-    b['thigh' + sd].rotation.z = up ? -0.42 : 0.05;
     b['shin' + sd].rotation.x = up ? 0.25 : 0.1;
     b['hock' + sd].rotation.x = -0.3;
-    b['hindPaw' + sd].rotation.x = 0.5;
   }
   layTail(cat, 0, [0.1, 0, 0, 0], 0);
-  for (let i = 1; i <= TAIL_BONES; i++) cat.bones[`tail${i}`].rotation.z = 0; // 꼬리는 바닥을 따라 뒤로
+  for (let i = 1; i <= TAIL_BONES; i++) {
+    cat.bones[`tail${i}`].rotation.z = 0; // 꼬리는 바닥을 따라 뒤로
+    if (asleep && i >= 2) cat.bones[`tail${i}`].rotation.x -= 0.3; // 잘 때는 다리 쪽으로 말아 붙인다
+  }
   settle(cat, [['hips', 0.05], ['spine1', 0.056], ['spine2', 0.057], ['spine3', 0.052], ['chest', 0.048], ['head', 0.042 * P.headScale], ['shin.R', 0.02], ['forearm.R', 0.016], ...tailPts(0.014)]);
 }
 
@@ -300,6 +337,169 @@ function poseStretch(cat: Cat) {
   apply(th);
   b.tail1.rotation.x = 0.35; // 꼬리를 든다
   b.tail2.rotation.x = 0.2;
+}
+
+/** 두 발로 서기(미어캣 자세): 엉덩이로 앉아 윗몸을 세우고 앞발을 가슴 앞에 늘어뜨린다 */
+function poseStand(cat: Cat, sway: number) {
+  const b = cat.bones;
+  const s = cat.proportions.scale;
+  const th = -1.22 + 0.02 * sway;
+  const curve = 0.05;
+  b.hips.rotation.x = th;
+  b.hips.scale.x = 1.25;
+  b.spine3.scale.x = 0.8;
+  b.chest.scale.x = 1 / (1.25 * 0.8);
+  b.spine1.rotation.x = curve;
+  b.spine2.rotation.x = curve;
+  b.spine3.rotation.x = curve;
+  b.chest.rotation.x = curve * 0.5;
+  const chestW = th + curve * 3.5;
+  foldHind(cat, th, -1.1, 0.35, -1.15, 0.16);
+  for (const sd of ['.L', '.R']) {
+    const k = sd === '.L' ? 1 : 0.86; // 좌우를 조금 다르게
+    // 위팔은 가슴을 따라 내리고, 아래팔은 앞으로 내밀고, 손목은 힘을 빼 늘어뜨린다
+    b['scapula' + sd].rotation.x = -chestW * 0.4;
+    b['upperArm' + sd].rotation.x = -chestW * 0.6 + 0.25;
+    b['upperArm' + sd].rotation.z = (sd === '.L' ? -1 : 1) * 0.06;
+    b['forearm' + sd].rotation.x = -1.35 * k - 0.04 * sway;
+    b['carpus' + sd].rotation.x = 1.25 * k;
+    b['frontPaw' + sd].rotation.x = 0.35;
+  }
+  b.neck1.rotation.x = -chestW * 0.35 - 0.02;
+  b.neck2.rotation.x = -chestW * 0.3 - 0.05;
+  b.head.rotation.x = -chestW * 0.35 + 0.12;
+  b.hips.position.y += PAW_H * s - worldY(cat, 'hindPaw.L');
+  wrapTail(cat, 1, 0.25, 0.12); // 꼬리는 뒤로 길게 깔아 균형을 잡는다
+}
+
+/** 사냥 자세: 몸을 바닥 가까이 낮추고 머리를 앞으로 뺀다. wig = 덮치기 직전 엉덩이 흔들기 (-1..1) */
+function poseCrouch(cat: Cat, wig: number) {
+  const b = cat.bones;
+  const s = cat.proportions.scale;
+  const th = 0.08; // 엉덩이가 어깨보다 조금 높다
+  b.hips.rotation.x = th;
+  b.spine2.rotation.x = 0.04;
+  b.spine3.rotation.x = -0.05;
+  b.chest.rotation.x = -0.05;
+  const chestW = th - 0.06;
+  foldHind(cat, th, -0.62, 0.5, -0.5, 0.14);
+  b.hips.position.y += PAW_H * s - worldY(cat, 'hindPaw.L');
+  // 앞다리: 팔꿈치를 뒤로 빼며 접는다. 앞발이 바닥에 닿는 접힘 정도를 찾는다
+  const front = (a: number) => {
+    for (const sd of ['.L', '.R']) {
+      b['scapula' + sd].rotation.x = -chestW;
+      b['upperArm' + sd].rotation.x = a;
+      b['forearm' + sd].rotation.x = -1.75 * a;
+      b['carpus' + sd].rotation.x = 0.55 * a;
+      b['frontPaw' + sd].rotation.x = 0.2 * a;
+    }
+    return PAW_H * s - worldY(cat, 'frontPaw.L');
+  };
+  front(bisect(front, 0, 1.3));
+  // 머리는 낮게, 앞을 똑바로 본다
+  b.neck1.rotation.x = 0.3 - chestW * 0.5;
+  b.neck2.rotation.x = 0.05 - chestW * 0.5;
+  b.head.rotation.x = -0.3;
+  // 엉덩이만 좌우로 흔든다 (허리에서 되돌려 앞몸은 가만히 있다)
+  b.hips.rotation.y = 0.07 * wig;
+  b.spine1.rotation.y = -0.045 * wig;
+  b.spine2.rotation.y = -0.025 * wig;
+  // 꼬리는 뒤로 낮게 뻗는다
+  b.tail1.rotation.x = 0.55;
+  b.tail2.rotation.x = 0.25;
+  b.tail3.rotation.x = 0.1;
+}
+
+/** 등 세우기(놀라거나 위협할 때): 다리를 곧게 펴고 등을 활처럼 올린다. 귀는 눕고 꼬리는 선다 */
+function poseArch(cat: Cat, hiss: number) {
+  const b = cat.bones;
+  const s = cat.proportions.scale;
+  const c = 0.33;
+  const apply = (th: number) => {
+    b.hips.position.copy(cat.rest.hips);
+    b.hips.rotation.x = th;
+    b.spine1.rotation.x = c;
+    b.spine2.rotation.x = c;
+    b.spine3.rotation.x = c;
+    b.chest.rotation.x = c * 0.6;
+    const chestW = th + c * 3.6;
+    foldHind(cat, th, 0.1, 0.04, 0.1); // 발끝으로 서듯 다리를 편다
+    for (const sd of ['.L', '.R']) {
+      b['scapula' + sd].rotation.x = -chestW * 0.5;
+      b['upperArm' + sd].rotation.x = -chestW * 0.5 - 0.05;
+      b['forearm' + sd].rotation.x = 0.05;
+    }
+    // 머리는 낮추고 앞을 노려본다
+    b.neck1.rotation.x = -chestW * 0.2 + 0.1;
+    b.neck2.rotation.x = -chestW * 0.3;
+    b.head.rotation.x = -chestW * 0.5 + 0.1;
+    b.hips.position.y += PAW_H * s - worldY(cat, 'hindPaw.L');
+    return worldY(cat, 'frontPaw.L') - PAW_H * s;
+  };
+  const th = bisect(apply, -1.0, 0.3);
+  apply(th);
+  // 꼬리: 뿌리에서 세웠다가 끝이 뒤로 넘어간다
+  b.tail1.rotation.x = 1.5 - th;
+  b.tail2.rotation.x = 0.5;
+  b.tail3.rotation.x = 0.3;
+  for (let i = 4; i <= TAIL_BONES; i++) b[`tail${i}`].rotation.x = -0.16;
+  b.jaw.rotation.x = 0.16 + 0.14 * hiss; // 하악
+  face.earBack = 0.55;
+}
+
+/** 하품: 앉아서 고개를 들고 입을 크게 벌린다. a = 0..1 벌린 정도 */
+function poseYawn(cat: Cat, a: number) {
+  poseSit(cat);
+  const b = cat.bones;
+  b.neck2.rotation.x -= 0.12 * a;
+  b.head.rotation.x -= 0.3 * a;
+  b.jaw.rotation.x = 0.62 * a;
+  cat.setTongue(0.35 * smooth01(a * 1.4 - 0.4)); // 다 벌렸을 때 혀가 조금 나온다
+  face.blink = smooth01(a * 1.6); // 눈은 입보다 먼저 감긴다
+  face.earBack = 0.4 * a;
+}
+
+/** 야옹: 앉아서 이쪽을 보며 운다. a = 0..1 입 벌린 정도 */
+function poseMeow(cat: Cat, a: number) {
+  poseSit(cat);
+  cat.bones.jaw.rotation.x = 0.3 * a;
+  cat.setTongue(0.12 * a);
+  face.blink = 0.3 * a; // 울 때 눈을 살짝 찡그린다
+}
+
+// ---------------- 시선 ----------------
+const gF = new THREE.Vector3(), gD = new THREE.Vector3(), gP = new THREE.Vector3(), gQ = new THREE.Quaternion();
+// [본, 남은 각도 가운데 이 마디가 맡는 비율, 이 마디가 돌 수 있는 한도]. 목에서 먼저 돌고 머리가 나머지를 맡는다
+const GAZE_CHAIN: [string, number, number][] = [['neck1', 0.22, 0.4], ['neck2', 0.42, 0.55], ['head', 1, 0.9]];
+/** 목·머리·눈을 돌려 target(월드 좌표)을 바라보게 한다. 몸 뒤쪽은 돌아보지 못하고 가는 데까지만 본다 */
+function gazeAt(cat: Cat, target: THREE.Vector3, weight: number) {
+  const b = cat.bones;
+  let k = weight;
+  for (let n = 0; n < GAZE_CHAIN.length; n++) {
+    const [name, frac, max] = GAZE_CHAIN[n];
+    cat.group.updateMatrixWorld(true);
+    b.head.getWorldPosition(gP);
+    gF.set(0, 0, 1).applyQuaternion(b.head.getWorldQuaternion(qA)); // 얼굴이 향한 쪽
+    gD.copy(target).sub(gP);
+    if (gD.lengthSq() < 1e-8) return;
+    const ang = gF.angleTo(gD.normalize());
+    if (n === 0) k *= 1 - smooth01((ang - 2.2) / 0.6); // 거의 등 뒤면 돌아보기를 포기한다
+    if (ang < 1e-4 || k < 1e-3) break;
+    qD.setFromUnitVectors(gF, gD);
+    gQ.identity().slerp(qD, (Math.min(ang * frac, max) / ang) * k);
+    const bone = b[name];
+    bone.getWorldQuaternion(qA);
+    bone.parent!.getWorldQuaternion(qB);
+    bone.quaternion.copy(qB.invert().multiply(gQ.multiply(qA)));
+  }
+  // 머리가 못 다 돌린 만큼은 눈알이 맡는다
+  cat.group.updateMatrixWorld(true);
+  gD.copy(target).sub(b.head.getWorldPosition(gP)).applyQuaternion(b.head.getWorldQuaternion(qA).invert());
+  const yaw = Math.atan2(gD.x, gD.z), pitch = -Math.atan2(gD.y, Math.hypot(gD.x, gD.z));
+  for (const e of ['eye.L', 'eye.R']) {
+    b[e].rotation.y = Math.max(-0.32, Math.min(0.32, yaw)) * k;
+    b[e].rotation.x = Math.max(-0.22, Math.min(0.22, pitch)) * k;
+  }
 }
 
 // ---------------- 걷기 · 달리기 ----------------
@@ -530,63 +730,92 @@ function clampTail(cat: Cat) {
   }
 }
 
-export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overlay = true) {
+// 시선을 돌리지 않는 자세 (제 할 일이 있거나 눈을 감고 있다)
+const NO_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['groom', 'yawn', 'sleep', 'run', 'arch', 'crouch']);
+const ALWAYS_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['look', 'meow']);
+
+export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overlay = true, gaze: Gaze | null = null) {
   cat.resetPose();
   gait.speed = 0;
-  if (mode === 'rest') return;
-  animatePose(cat, mode, t, speed, overlay);
-  clampTail(cat);
+  const target = gaze && (gaze.on || ALWAYS_GAZE.has(mode)) && !NO_GAZE.has(mode) ? gaze.target : null;
+  if (mode !== 'rest') {
+    animatePose(cat, mode, t, speed, overlay, !!target);
+    clampTail(cat);
+  }
+  if (!target) return;
+  gazeAt(cat, target, mode === 'walk' ? 0.7 : 1);
+  if (mode === 'look' && overlay) {
+    // 가끔 고개를 갸웃한다
+    const x = (t % 9) / 9;
+    cat.bones.head.rotateZ(0.3 * pulse(x, 0.3, 0.36, 0.58, 0.66) - 0.22 * pulse(x, 0.8, 0.85, 0.93, 0.98));
+  }
 }
 
-function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay: boolean) {
+function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay: boolean, gazing: boolean) {
   const b = cat.bones;
-  const posed = mode === 'groom' || mode === 'belly' || mode === 'side' || mode === 'stretch'; // 자기 머리 움직임이 있는 자세
-  const still = mode === 'sit' || mode === 'loaf' || posed;
+  // 자기 머리 움직임이 있는 자세
+  const posed = mode === 'groom' || mode === 'belly' || mode === 'side' || mode === 'stretch' || mode === 'yawn' || mode === 'crouch' || mode === 'arch' || mode === 'sleep';
+  const still = !(mode === 'idle' || mode === 'walk' || mode === 'run');
   const mv = overlay ? 1 : 0;
   const moving = mode === 'walk' || mode === 'run';
+  face.blink = 0;
+  face.earBack = 0;
   if (moving) poseGait(cat, mode === 'run' ? RUN : WALK, t, speed);
-  if (mode === 'sit') poseSit(cat);
+  if (mode === 'sit' || mode === 'look') poseSit(cat);
   if (mode === 'loaf') poseLoaf(cat);
   if (mode === 'groom') poseGroom(cat, mv * (0.5 + 0.5 * Math.sin(t * 7)));
   if (mode === 'belly') poseBelly(cat, mv * Math.sin(t * 1.3));
   if (mode === 'side') poseSide(cat);
+  if (mode === 'sleep') poseSide(cat, true);
   if (mode === 'stretch') poseStretch(cat);
-  if (!overlay) return; // 정지 자세만 (비교/촬영용)
-
-  // 공통(자세 위에 더해짐): 호흡, 꼬리 흔들기, 귀 움찔
-  const breath = Math.sin(t * 2.2);
-  b.spine3.scale.x *= 1 + 0.012 * breath;
-  b.spine3.scale.y *= 1 + 0.012 * breath;
-  for (let i = 1; i <= TAIL_BONES; i++) {
-    const k = i / TAIL_BONES;
-    const amp = still ? 0.05 * k * k : 0.16 * k;
-    b[`tail${i}`].rotation.y += amp * Math.sin(t * 1.7 - i * 0.55) + (still ? 0 : 0.1 * Math.sin(t * 0.6));
-    if (!still) b[`tail${i}`].rotation.x += moving ? 0.03 * Math.sin(t * 3 - i * 0.4) : 0.03 * Math.sin(t * 0.9 - i * 0.3);
+  if (mode === 'stand') poseStand(cat, mv * Math.sin(t * 0.8));
+  if (mode === 'arch') poseArch(cat, mv * (0.5 + 0.5 * Math.sin(t * 3.1)));
+  if (mode === 'crouch') {
+    // 가만히 노리다가 몇 초에 한 번 엉덩이를 빠르게 흔든다
+    const x = (t % 4.2) / 4.2;
+    poseCrouch(cat, mv * pulse(x, 0.5, 0.58, 0.86, 0.95) * Math.sin(t * 15));
   }
+  // 정지 촬영(overlay 없음)에서는 가장 크게 벌린 순간을 보여 준다
+  if (mode === 'yawn') poseYawn(cat, overlay ? pulse((t % 6.5) / 6.5, 0.3, 0.5, 0.68, 0.82) : 1);
+  if (mode === 'meow') poseMeow(cat, overlay ? pulse((t % 3.4) / 3.4, 0.55, 0.63, 0.8, 0.9) : 1);
+
+  // 귀: 좌우가 따로 소리 나는 쪽으로 천천히 돌고(레이더처럼), 가끔 움찔한다. 달리거나 그루밍할 때는 뒤로 눕는다
   const twitch = (phase: number) => {
     const x = (t * 0.35 + phase) % 1;
-    return x < 0.06 ? Math.sin((x / 0.06) * Math.PI) : 0;
+    return x < 0.06 ? mv * Math.sin((x / 0.06) * Math.PI) : 0;
   };
-  // 귀: 좌우가 따로 소리 나는 쪽으로 천천히 돌고(레이더처럼), 가끔 움찔한다. 달리거나 그루밍할 때는 뒤로 눕는다
-  const swivel = (ph: number) => Math.sin(t * 0.53 + ph) * 0.6 + Math.sin(t * 1.31 + ph * 2.7) * 0.4;
-  const back = mode === 'run' ? 0.32 : mode === 'groom' ? 0.18 : 0;
+  const swivel = (ph: number) => (mode === 'sleep' ? 0.2 : 1) * mv * (Math.sin(t * 0.53 + ph) * 0.6 + Math.sin(t * 1.31 + ph * 2.7) * 0.4);
+  const back = Math.max(face.earBack, mode === 'run' ? 0.32 : mode === 'groom' ? 0.18 : 0);
   b['ear.L'].rotation.y = 0.35 * twitch(0.1) + 0.16 * swivel(0.4) + back * 0.8;
   b['ear.R'].rotation.y = -0.35 * twitch(0.63) - 0.16 * swivel(2.9) - back * 0.8;
   b['ear.L'].rotation.x = -back + 0.04 * swivel(1.7);
   b['ear.R'].rotation.x = -back + 0.04 * swivel(4.1);
   b['earTip.L'].rotation.x = -0.2 * twitch(0.1);
   b['earTip.R'].rotation.x = -0.2 * twitch(0.63);
+  cat.setBlink(face.blink);
+  if (!overlay) return; // 정지 자세만 (비교/촬영용)
+
+  // 공통(자세 위에 더해짐): 호흡, 꼬리 흔들기
+  const asleep = mode === 'sleep';
+  const breath = Math.sin(t * (asleep ? 1.3 : 2.2));
+  b.spine3.scale.x *= 1 + (asleep ? 0.03 : 0.012) * breath;
+  b.spine3.scale.y *= 1 + (asleep ? 0.03 : 0.012) * breath;
+  for (let i = 1; i <= TAIL_BONES; i++) {
+    const k = i / TAIL_BONES;
+    // 사냥 자세·등 세우기에서는 꼬리 끝이 신경질적으로 떤다
+    const amp = asleep ? 0 : mode === 'crouch' ? 0.2 * k * k * k : still ? 0.05 * k * k : 0.16 * k;
+    b[`tail${i}`].rotation.y += amp * Math.sin(t * (mode === 'crouch' ? 6 : 1.7) - i * 0.55) + (still ? 0 : 0.1 * Math.sin(t * 0.6));
+    if (!still) b[`tail${i}`].rotation.x += moving ? 0.03 * Math.sin(t * 3 - i * 0.4) : 0.03 * Math.sin(t * 0.9 - i * 0.3);
+  }
   // 눈 깜빡임: 4~5초에 한 번 빠르게, 가끔 느린 깜빡임(졸린 눈). 식빵 자세에서는 눈을 가늘게 뜬다
   const bt = (t + 0.9 * Math.sin(t * 0.37)) % 4.6;
   let blink = bt < 0.17 ? Math.sin((bt / 0.17) * Math.PI) : 0;
   const st = t % 19;
   if (st > 11 && st < 12.4) blink = Math.max(blink, Math.sin(((st - 11) / 1.4) * Math.PI) ** 0.6);
   if (mode === 'loaf') blink = Math.max(blink, 0.42 + 0.08 * Math.sin(t * 0.5));
-  cat.setBlink(blink);
+  cat.setBlink(Math.max(blink, face.blink));
 
-  if (posed) return; // 머리를 두리번거리지 않는다
-
-  if (moving) return;
+  if (posed || moving || gazing) return; // 머리를 두리번거리지 않는다
   {
     const look = Math.sin(t * 0.45) * 0.5 + Math.sin(t * 0.21 + 1) * 0.25;
     b.neck1.rotation.y = look * 0.2;

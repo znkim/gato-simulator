@@ -71,7 +71,8 @@ export function mulberry32(seed: number): () => number {
   };
 }
 
-export function defaultGenome(): Genome {
+/** 무늬·털 좌표의 기준이 되는 표준 체형. 기본 고양이를 바꿔도 이 값은 그대로 둔다 (바꾸면 모든 개체의 무늬 자리가 밀린다) */
+export function canonGenome(): Genome {
   return {
     seed: 1,
     size: 0.5,
@@ -116,6 +117,56 @@ export function defaultGenome(): Genome {
     eyeColorR: '#8f9a55',
     noseColor: '',
     patternSeed: 1,
+  };
+}
+
+/** 처음 화면의 고양이 (2026-12-05 사용자 파일 "최선.gato.json" 의 유전자 전부) */
+export function defaultGenome(): Genome {
+  return {
+    ...canonGenome(),
+    seed: 873105,
+    size: 0.21,
+    bodyLength: 0.31,
+    legLength: 0.42,
+    shortLegs: false,
+    build: 0.19,
+    weight: 0.3,
+    headShape: 0.346,
+    muzzle: 0.547,
+    cheeks: 0.322,
+    eyeSize: 0.595,
+    eyeShape: 0.088,
+    eyeOpen: 0.854,
+    earSize: 0.467,
+    earSet: 0.599,
+    earType: 'straight',
+    tailLength: 0.922,
+    tailThickness: 0.278,
+    furLength: 0.39,
+    furRuff: 0.227,
+    furTail: 0.423,
+    furBelly: 0.9,
+    eumelanin: 'black',
+    dilute: false,
+    orange: 'none',
+    agouti: false,
+    tabby: 'spotted',
+    silver: false,
+    white: 0.42,
+    whiteMuzzle: 0.603,
+    whiteBlaze: 0.674,
+    whiteChest: 0.327,
+    whiteThroat: 0.78,
+    whiteLegs: 0.415,
+    whiteNoise: 0.535,
+    groundColor: '',
+    markColor: '',
+    markStrength: 0.5,
+    colorpoint: false,
+    eyeColorL: '#6fa8dc',
+    eyeColorR: '#6fa8dc',
+    noseColor: '',
+    patternSeed: 27938,
   };
 }
 

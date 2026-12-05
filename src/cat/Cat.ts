@@ -5,13 +5,13 @@ import { buildAnatomy } from './anatomy';
 import { buildMouth, type MouthPart } from './mouth';
 import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh } from './buildMesh';
 import { applyCoat, createCoatMaterial, type CoatMaterial } from './coatMaterial';
-import { coatColors, defaultGenome, mulberry32, type Genome } from './genome';
+import { canonGenome, coatColors, mulberry32, type Genome } from './genome';
 import { buildNose } from './nose';
 import { tune } from './tune';
 import { BONE_DEFS, computeJoints, computeProportions, type HeadLayout, type Proportions, type V3 } from './rig';
 
-// 무늬 좌표의 기준이 되는 표준 체형(기본 유전자의 성체)
-const CANON_P = computeProportions(defaultGenome(), 1);
+// 무늬 좌표의 기준이 되는 표준 체형(표준 유전자의 성체)
+const CANON_P = computeProportions(canonGenome(), 1);
 const CANON_JOINTS = computeJoints(CANON_P);
 // 표준 좌표에서 머리는 '머리 단위'(headScale 1)로 정규화된다
 const CANON_PAWS: [number, number, number, number] = [CANON_JOINTS['frontPaw.L'][0], CANON_JOINTS['frontPaw.L'][2], CANON_JOINTS['hindPaw.L'][0], CANON_JOINTS['hindPaw.L'][2]];

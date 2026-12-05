@@ -161,10 +161,10 @@ vec3 catCoat(){
   // 발바닥 젤리: 가운데 큰 젤리 하나와 발가락 젤리 넷. 번지는 그라데이션이 아니라 또렷한 모양으로 그린다
   vec2 pawC = p.z > 0.0 ? uPaw.xy : uPaw.zw;
   vec2 pd = vec2(abs(p.x) - pawC.x, p.z - pawC.y);
-  float padE = padEll(pd, vec2(0.0, 0.0115), vec2(0.0088, 0.0066));
-  padE = min(padE, padEll(pd, vec2(0.0, 0.0165), vec2(0.0052, 0.0045))); // 큰 젤리 앞쪽 볼록
-  padE = min(padE, min(padEll(pd, vec2(-0.0122, 0.0292), vec2(0.0037, 0.0049)), padEll(pd, vec2(0.0122, 0.0292), vec2(0.0037, 0.0049))));
-  padE = min(padE, min(padEll(pd, vec2(-0.0042, 0.0348), vec2(0.0037, 0.0049)), padEll(pd, vec2(0.0042, 0.0348), vec2(0.0037, 0.0049))));
+  float padE = padEll(pd, vec2(0.0, 0.0065), vec2(0.0088, 0.0058));
+  padE = min(padE, padEll(pd, vec2(0.0, 0.0105), vec2(0.0052, 0.0042))); // 큰 젤리 앞쪽 볼록
+  padE = min(padE, min(padEll(pd, vec2(-0.0122, 0.0182), vec2(0.0037, 0.0049)), padEll(pd, vec2(0.0122, 0.0182), vec2(0.0037, 0.0049))));
+  padE = min(padE, min(padEll(pd, vec2(-0.0042, 0.0238), vec2(0.0037, 0.0049)), padEll(pd, vec2(0.0042, 0.0238), vec2(0.0037, 0.0049))));
   float pad = pawW * (1.0 - smoothstep(0.9, 1.0, padE)) * (1.0 - smoothstep(0.0065, 0.0085, p.y));
   gPad = pad;
   coat = mix(coat, mix(uPadCol, pink, white*0.9), pad);
@@ -335,7 +335,7 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
         `#include <roughnessmap_fragment>\n roughnessFactor = mix(roughnessFactor, 0.38, max(max(gNose, gPad), max(gInner, smoothstep(0.93, 1.0, vPartB.w))));`,
       );
   };
-  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v21' : 'cat-coat-v21');
+  mat.customProgramCacheKey = () => (isShell ? 'cat-coat-shell-v22' : 'cat-coat-v22');
   return mat;
 }
 

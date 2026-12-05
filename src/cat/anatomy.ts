@@ -154,7 +154,7 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   push(ell(B['forearm.L'], PART_LEG, add(fa, 0, 0.003, -0.011), [0.0115 * l, 0.0125 * l, 0.0125 * l], 0.01)); // 팔꿈치
   push(cone(B['forearm.L'], PART_LEG, fa, ca, 0.0185 * l + fl, 0.0155 * l + fl * 0.6, 0.012));
   push(cone(B['carpus.L'], PART_LEG, ca, add(fp, 0, 0, -0.002), 0.0155 * l + fl * 0.6, 0.015 * l + fl * 0.4, 0.01));
-  paw(B['frontPaw.L'], fp, 0.022);
+  paw(B['frontPaw.L'], fp, 0.0165);
 
   // ---------- 뒷다리 ----------
   const th = J['thigh.L'], sh = J['shin.L'], hk2 = J['hock.L'], hpw = J['hindPaw.L'];
@@ -164,13 +164,14 @@ export function buildAnatomy(P: Proportions, J: Record<string, V3>): Anatomy {
   push(ell(B['shin.L'], PART_LEG, add(mid(sh, hk2, 0.3), 0, 0, -0.006), [0.0135 * l, 0.03 * l, 0.017 * l], 0.015, { pitch: -0.9 })); // 종아리
   push(ell(B['hock.L'], PART_LEG, add(hk2, 0, 0.002, -0.004), [0.0105 * l, 0.012 * l, 0.012 * l], 0.008)); // 뒤꿈치
   push(cone(B['hock.L'], PART_LEG, hk2, add(hpw, 0, 0, -0.003), 0.0135 * l + fl * 0.5, 0.014 * l + fl * 0.4, 0.01));
-  paw(B['hindPaw.L'], hpw, 0.024);
+  paw(B['hindPaw.L'], hpw, 0.0175);
 
+  // 발은 발목에서 앞으로 조금만 나온 둥근 덩어리다 (길면 장화처럼 보인다. 2026-12-05 사용자 지적으로 줄임)
   function paw(bone: number, at: V3, len: number) {
-    push(ell(bone, PART_PAW, add(at, 0, -0.003, 0.011), [0.0172 * l, 0.012, len * lerp(1, l, 0.5)], 0.008));
+    push(ell(bone, PART_PAW, add(at, 0, -0.003, 0.0055), [0.0172 * l, 0.012, len * lerp(1, l, 0.5)], 0.008));
     const tx = [-0.0122, -0.0042, 0.0042, 0.0122];
     for (let i = 0; i < 4; i++) {
-      const fwd = i === 1 || i === 2 ? 0.034 : 0.0285;
+      const fwd = i === 1 || i === 2 ? 0.023 : 0.0175; // 셰이더의 발가락 젤리 위치(coatMaterial.ts)와 맞춘다
       push(ell(bone, PART_PAW, add(at, tx[i] * l, -0.0068, fwd * lerp(1, l, 0.5)), [0.0072 * l, 0.0074, 0.0098 * l], 0.004));
     }
   }

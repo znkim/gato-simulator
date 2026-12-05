@@ -144,15 +144,15 @@ function applyFloor() {
 const genome: Genome = defaultGenome();
 const view = {
   age: 1,
-  seed: 1,
-  animation: 'rest' as AnimMode,
+  seed: 873105,
+  animation: 'stretch' as AnimMode,
   speed: 1,
   skeleton: false,
   wireframe: false,
-  pupil: 0.8,
-  autoPupil: false,
+  pupil: 0.326,
+  autoPupil: true,
   fur: true,
-  light: 0.7,
+  light: 0.67,
   refOpacity: 0.35,
   refScale: 1,
   refYaw: 0,
@@ -164,7 +164,8 @@ const view = {
   jawOpen: 0, // 입 벌려 보기 (0..1)
   tongueOut: 0, // 혀 내밀어 보기 (0..1)
   blink: 0, // 눈 감아 보기 (0..1)
-  floor: 'darkwood', // 바닥 무늬
+  gaze: true, // 카메라 보기: 어느 자세에서든 고양이가 카메라를 쳐다본다
+  floor: 'carpet', // 바닥 무늬
 };
 
 const cat = new Cat(genome, view.age);
@@ -702,7 +703,7 @@ function applyViewShift() {
 }
 
 // 케이스에 담는 상태: 고양이를 다시 만드는 데 필요한 전부 (유전자, 나이, 자세, 보기 설정). 부위 조정값은 tune 쪽에서 같이 저장된다
-const VIEW_KEYS = ['age', 'seed', 'animation', 'speed', 'pupil', 'autoPupil', 'fur', 'light', 'floor'] as const;
+const VIEW_KEYS = ['age', 'seed', 'animation', 'speed', 'pupil', 'autoPupil', 'fur', 'light', 'floor', 'gaze'] as const;
 function caseState(): Record<string, unknown> {
   const v: Record<string, unknown> = {};
   for (const k of VIEW_KEYS) v[k] = view[k];
@@ -935,8 +936,10 @@ popEl.addEventListener('keydown', (e) => e.stopPropagation());
 // 아래 자세 막대: 왼쪽 손잡이를 누르면 자세 버튼들이 옆으로 접혔다 펴진다
 const posesEl = document.getElementById('poses')!;
 const POSES: [AnimMode, string][] = [
-  ['rest', '기본'], ['idle', '대기'], ['walk', '걷기'], ['run', '달리기'], ['sit', '앉기'], ['loaf', '식빵'],
-  ['groom', '그루밍'], ['belly', '발라당'], ['side', '옆으로 눕기'], ['stretch', '기지개'],
+  // 윗줄
+  ['rest', '기본'], ['idle', '대기'], ['walk', '걷기'], ['run', '달리기'], ['sit', '앉기'], ['look', '쳐다보기'], ['loaf', '식빵'], ['stand', '두 발 서기'], ['crouch', '사냥 자세'],
+  // 아랫줄 (끝 칸은 "카메라 보기" 버튼)
+  ['groom', '그루밍'], ['yawn', '하품'], ['meow', '야옹'], ['stretch', '기지개'], ['arch', '등 세우기'], ['belly', '발라당'], ['side', '옆으로 눕기'], ['sleep', '잠자기'],
 ];
 const poseToggle = iconBtn('pose', '', posesEl);
 poseToggle.classList.add('toggle');
@@ -951,7 +954,18 @@ const poseBtns = POSES.map(([mode, label]) => {
   };
   return btn;
 });
+// 카메라 보기: 자세와 따로 켜고 끈다. 켜면 어느 자세에서든 고개와 눈이 카메라를 따라온다
+const gazeBtn = iconBtn('eye', '카메라 보기', poseList);
+gazeBtn.classList.add('gaze');
+gazeBtn.title = '고양이가 카메라를 쳐다봅니다 (자세와 같이 쓸 수 있음)';
+gazeBtn.onclick = () => {
+  view.gaze = !view.gaze;
+  store('gato-gaze', view.gaze ? '1' : '0');
+  syncPose();
+};
 const syncPose = () => {
+  gazeBtn.classList.toggle('on', view.gaze);
+  gazeBtn.setAttribute('aria-pressed', String(view.gaze));
   poseBtns.forEach((btn, i) => btn.classList.toggle('on', POSES[i][0] === view.animation));
   poseToggle.children[1].textContent = POSES.find((p) => p[0] === view.animation)?.[1] ?? '자세';
 };
@@ -959,7 +973,7 @@ const setPoses = (open: boolean) => {
   posesEl.classList.toggle('closed', !open);
   poseToggle.setAttribute('aria-expanded', String(open));
   poseToggle.title = open ? '자세 목록 접기' : '자세 목록 펼치기';
-  poseBtns.forEach((btn) => (btn.tabIndex = open ? 0 : -1));
+  [...poseBtns, gazeBtn].forEach((btn) => (btn.tabIndex = open ? 0 : -1));
   store('gato-poses-open', open ? '1' : '0');
 };
 poseToggle.onclick = () => setPoses(posesEl.classList.contains('closed'));
@@ -977,6 +991,7 @@ if (params.has('ear')) genome.earType = params.get('ear') as Genome['earType'];
 if (params.has('look') && COAT_LOOKS[params.get('look')!]) Object.assign(genome, COAT_LOOKS[params.get('look')!]);
 if (params.has('anim')) view.animation = params.get('anim') as AnimMode;
 if (params.has('light')) view.light = Number(params.get('light'));
+view.gaze = (params.get('gaze') ?? localStorage.getItem('gato-gaze') ?? '1') === '1';
 view.floor = params.get('floor') ?? localStorage.getItem('gato-floor') ?? view.floor;
 applyFloor();
 if (params.has('jaw')) view.jawOpen = Number(params.get('jaw'));
@@ -1117,6 +1132,9 @@ function updatePrints(dt: number) {
 }
 
 const clock = new THREE.Clock();
+// 고양이가 바라보는 곳: 카메라를 조금 늦게 따라온다 (화면을 돌리면 고개가 뒤따라 돈다)
+const gazeState = { target: new THREE.Vector3(), on: false };
+let gazeReady = false;
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   const t = params.has('t') ? Number(params.get('t')) : clock.elapsedTime; // ?t=1.2 로 시각을 고정 (촬영용)
@@ -1125,7 +1143,11 @@ renderer.setAnimationLoop(() => {
     cat.setPupil(view.pupil);
     pupilIn.value = String(view.pupil);
   }
-  animateCat(cat, view.animation, t, view.speed, !params.has('freeze'));
+  if (gazeReady) gazeState.target.lerp(camera.position, 1 - Math.exp(-dt * 5));
+  else gazeState.target.copy(camera.position);
+  gazeReady = true;
+  gazeState.on = view.gaze;
+  animateCat(cat, view.animation, t, view.speed, !params.has('freeze'), gazeState);
   updatePrints(dt);
   if (params.has('gaitdbg')) info.textContent = `각도 ${gait.amp.toFixed(3)} · 자국 오차 ${(gait.miss * 1000).toFixed(1)}mm · 속도 ${gait.speed.toFixed(2)}m/s · 자국 ${prints.length}개`;
   cat.bones.jaw.rotation.x += view.jawOpen * 0.55; // 아래턱(jaw 본)을 돌려 입을 벌린다

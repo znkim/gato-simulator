@@ -364,16 +364,21 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
   const O = norm([o0[0] - A[0] * oa, o0[1] - A[1] * oa, o0[2] - A[2] * oa]); // 귀가 열린 방향
   const S = cross(A, O);
   const H = L.earH, rb = L.earRb, c = L.earC;
-  const NU = 16, NV = 12;
+  const NU = 16, NV = 18;
   const v0 = 0.42;
   // 접힌 귀(폴드)는 앞·아래로 꺾여 이마를 덮고, 말린 귀(컬)는 뒤로 말린다
   const phi = P.earType === 'fold' ? 2.1 : P.earType === 'curl' ? -1.3 : 0;
   const pivot: V3 = [c[0] + A[0] * H * v0, c[1] + A[1] * H * v0, c[2] + A[2] * H * v0];
 
+  // 끝이 넓은 귀(지수 < 1)는 폭이 끝에서 급하게 0 으로 모인다. 높이를 고르게 나누면 폭이 아직 넓을 때 끊겨서
+  // 끝이 잘린 것처럼 보이므로, 끝으로 갈수록 줄을 촘촘히 놓아 폭이 고르게 줄어 둥글게 닫히게 한다
+  const tipPow = 0.7 / Math.max(0.3, T.earTipW);
+  const rowK = Math.max(1, 1 / tipPow);
+  const vAt = (j: number) => 1 - Math.pow(1 - (j / NV) * 0.988, rowK);
   const pts: V3[] = [];
   for (let j = 0; j <= NV; j++) {
-    const vv = (j / NV) * 0.97;
-    const w = Math.pow(1 - vv, 0.7 / Math.max(0.3, T.earTipW)) * (1 + 0.14 * Math.sin(Math.PI * vv));
+    const vv = vAt(j);
+    const w = Math.pow(1 - vv, tipPow) * (1 + 0.14 * Math.sin(Math.PI * vv));
     const thMax = lerp(1.75, 1.15, vv);
     for (let i = 0; i <= NU; i++) {
       const th = lerp(-thMax, thMax, i / NU);
@@ -421,7 +426,7 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
   const stride = (NU + 1) * (NV + 1);
   for (let layer = 0; layer < 2; layer++) {
     for (let j = 0; j <= NV; j++) {
-      const vv = j / NV;
+      const vv = vAt(j);
       const s = smooth((vv - 0.3) / 0.65);
       const hb = (1 - smooth(vv / 0.25)) * 0.6;
       for (let i = 0; i <= NU; i++) {
