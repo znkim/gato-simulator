@@ -1,5 +1,7 @@
 ﻿# Gato Simulator
 
+**[Play Gato Simulator](https://znkim.github.io/gato-simulator/)**
+
 Create a procedural 3D cat in your browser, customize its appearance, and watch it explore. The simulator uses Three.js and generates the cat from code.
 
 ![A cat in the Gato Simulator viewer](docs/screenshot.png)
