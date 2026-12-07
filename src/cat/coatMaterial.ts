@@ -204,6 +204,32 @@ export interface CoatMaterial extends THREE.MeshPhysicalMaterial {
   userData: { uniforms: Record<string, THREE.IUniform> };
 }
 
+/** 같은 무늬를 조명 없이 UV 평면에 그린다. RGB는 PNG에 담을 sRGB 값이다. */
+export function createCoatBakeMaterial(coat: CoatMaterial) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...coat.userData.uniforms, uJaw: { value: 0 } },
+    vertexShader: `
+      attribute vec2 bakeUv;
+      ${FUR_VERT}
+      void main() {
+        vCanon = aCanon; vPartA = aPartA; vPartB = aPartB; vInner = aInner;
+        vFurLen = furLength();
+        gl_Position = vec4(bakeUv * 2.0 - 1.0, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: `
+      ${COMMON}
+      void main() {
+        vec3 color = clamp(catCoat(), 0.0, 1.0);
+        gl_FragColor = sRGBTransferOETF(vec4(color, 1.0));
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+}
+
 // 털 가닥: 표준 좌표의 3D 셀마다 한 가닥. 위층으로 갈수록 가늘어지고, 뒤·아래로 눕는다
 const SHELL_FRAG = /* glsl */ `{
    if (vFurLen < 0.0004) discard;
@@ -216,10 +242,13 @@ const SHELL_TINT = /* glsl */ `if (gNose > 0.4 || gPad > 0.4 || gInner > 0.05) d
 const BASE_FRAG = /* glsl */ `diffuseColor.rgb *= mix(1.0, 0.7, smoothstep(0.004, 0.02, vFurLen) * (1.0 - gInner));`;
 
 const FUR_VERT = /* glsl */ `
+uniform vec4 uPetContact, uPetTrail;
+uniform vec3 uPetDirection, uPetTrailDirection;
 attribute vec3 aCanon; attribute vec4 aPartA; attribute vec4 aPartB; attribute vec2 aInner;
 uniform vec4 uEyeP; // 왼눈 안구 중심 (rest 좌표) xyz, 반지름
 uniform float uBlink; // 눈 감기 0..1
 uniform vec2 uEarFur; // 귀 뒷면 털, 귀 안쪽 털 (배율)
+uniform vec3 uEarTipAxis;
 varying vec3 vCanon; varying vec4 vPartA; varying vec4 vPartB; varying float vFurLen; varying vec2 vInner;
 uniform vec3 uHeadC; uniform float uShell, uFurLen, uScale;
 uniform vec4 uFurD; // 장모 정도, 갈기, 꼬리 술, 배·바지 (뒤 셋은 1 이 보통)
@@ -243,10 +272,14 @@ float furLength(){
   float earOut = aPartB.x * (1.0 - aPartB.y);
   l *= 1.0 - earOut * (1.0 - 0.42*uEarFur.x);
   float earTuft = max(0.0, aInner.y - 2.0);
+  float tip = clamp(-aInner.x, 0.0, 1.0);
+  // 양면의 끝자락에 짧은 털을 이어 붙여, 안쪽 털 다발이 옅어지는 곳에서도 윤곽이 드러난다.
+  float tipFur = (0.0017 + 0.07*uFurLen) * mix(uEarFur.x, 0.65*uEarFur.y, aPartB.y);
   // 코 덩어리 전체가 아니라 분홍으로 칠해진 부분만 털이 없다 (프래그먼트에서 지운다)
   l *= (1.0 - aPartB.y) * (1.0 - smoothstep(0.55, 0.95, aPartB.w)); // 눈 가장자리로 갈수록 털이 짧아진다
   // 귀 안쪽 털은 몸 털 길이와 상관없이 일정한 길이가 있다 (단모도 귀 털은 있다)
-  return uFurLen * l + aPartB.y * earTuft * uEarFur.y * (0.013 + 0.6*uFurLen);
+  float fur = uFurLen * l + aPartB.y * earTuft * uEarFur.y * (0.013 + 0.6*uFurLen);
+  return mix(fur, max(fur, tipFur), tip);
 }`;
 
 /** shared 가 주어지면 그 uniform 을 공유하는 털 셸(껍질 층) 머티리얼을 만든다. shell = 0..1 높이 */
@@ -261,9 +294,14 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
   }) as CoatMaterial;
   const u: Record<string, THREE.IUniform> = shared ? { ...shared, uShell: { value: shell } } : {
     uShell: { value: 0 },
+    uPetContact: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uPetTrail: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uPetDirection: { value: new THREE.Vector3() },
+    uPetTrailDirection: { value: new THREE.Vector3() },
     uJaw: { value: 0 },
     uFurD: { value: new THREE.Vector4(0, 1, 1, 1) },
     uEarFur: { value: new THREE.Vector2(1, 1) },
+    uEarTipAxis: { value: new THREE.Vector3(0, 1, 0) },
     uEyeP: { value: new THREE.Vector4(0, 0, 0, 0.01) },
     uBlink: { value: 0 },
     uFurLen: { value: 0.004 },
@@ -325,7 +363,20 @@ export function createCoatMaterial(shared?: Record<string, THREE.IUniform>, shel
    transformed.y = ny;
    transformed.z = mix(transformed.z, max(transformed.z, zs), bm);
  }
- transformed += (normal * uShell + vec3(0.0, -0.45, -0.35) * uShell * uShell) * (vFurLen * uScale);`);
+ vec3 tipAxis = vec3(sign(aCanon.x) * uEarTipAxis.x, uEarTipAxis.yz);
+ float tip = clamp(-aInner.x, 0.0, 1.0);
+ vec3 lay = mix(vec3(0.0, -0.45, -0.35), tipAxis * 0.65, tip);
+ transformed += (normal * uShell + lay * uShell * uShell) * (vFurLen * uScale);`)
+      .replace('#include <skinning_vertex>', `#include <skinning_vertex>
+ if (uShell > 0.0 && max(uPetContact.w, uPetTrail.w) > 0.001) {
+   float radius = 0.052 * uScale;
+   float brush = uPetContact.w * (1.0 - smoothstep(0.0, radius, distance(transformed, uPetContact.xyz)));
+   float trail = uPetTrail.w * (1.0 - smoothstep(0.0, radius, distance(transformed, uPetTrail.xyz)));
+   vec3 n = normalize(objectNormal);
+   vec3 stroke = brush * uPetDirection + trail * uPetTrailDirection;
+   vec3 tangent = stroke - n * dot(stroke, n);
+   transformed += (tangent * 0.65 - n * max(brush, trail) * 0.7) * (vFurLen * uScale * uShell);
+ }`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${COMMON}`)
       // 셸은 가닥이 아닌 픽셀을 먼저 버려서 무늬 계산(fbm 여러 번)을 건너뛴다

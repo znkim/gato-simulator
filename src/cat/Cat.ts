@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { buildAnatomy } from './anatomy';
 import { buildMouth, type MouthPart } from './mouth';
-import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh } from './buildMesh';
+import { QUALITY_FULL, QUALITY_PREVIEW, buildCatMesh, type CatMeshData } from './buildMesh';
+import type { MeshRequest } from './mesh.worker';
 import { applyCoat, createCoatMaterial, type CoatMaterial } from './coatMaterial';
 import { canonGenome, coatColors, mulberry32, type Genome } from './genome';
 import { buildNose } from './nose';
@@ -94,11 +95,42 @@ export class Cat {
 
   /** 메시·골격을 다시 만든다. preview=true 면 낮은 해상도로 빠르게. */
   rebuild(preview = false) {
-    const P = (this.proportions = computeProportions(this.genome, this.age));
+    const P = computeProportions(this.genome, this.age);
     const J = computeJoints(P);
     const anat = buildAnatomy(P, J);
     const data = buildCatMesh(anat, P, J, CANON_JOINTS, preview ? QUALITY_PREVIEW : QUALITY_FULL);
+    this.applyMesh(P, J, anat, data, preview);
+  }
 
+  /** SDF 샘플링을 UI 스레드 밖에서 처리한다. */
+  async rebuildInWorker(age: number, preview: boolean, signal: AbortSignal) {
+    const P = computeProportions(this.genome, age);
+    const J = computeJoints(P);
+    const anat = buildAnatomy(P, J);
+    const worker = new Worker(new URL('./mesh.worker.ts', import.meta.url), { type: 'module' });
+    const request: MeshRequest = { proportions: P, joints: J, canonJoints: CANON_JOINTS, tune: { ...tune }, preview };
+    const stop = () => worker.terminate();
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const data = await new Promise<CatMeshData | null>((resolve, reject) => {
+        signal.addEventListener('abort', () => resolve(null), { once: true });
+        worker.onmessage = ({ data }: MessageEvent<CatMeshData>) => resolve(data);
+        worker.onerror = (error) => { error.preventDefault(); reject(new Error(error.message)); };
+        worker.onmessageerror = () => reject(new Error('The mesh worker returned unreadable data'));
+        worker.postMessage(request);
+      });
+      if (!data || signal.aborted) return false;
+      this.age = age;
+      this.applyMesh(P, J, anat, data, preview);
+      return true;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      worker.terminate();
+    }
+  }
+
+  private applyMesh(P: Proportions, J: Record<string, V3>, anat: ReturnType<typeof buildAnatomy>, data: CatMeshData, preview: boolean) {
+    this.proportions = P;
     this.disposeMesh();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
@@ -110,6 +142,7 @@ export class Cat {
     geo.setAttribute('aPartB', new THREE.BufferAttribute(data.partB, 4));
     geo.setAttribute('aInner', new THREE.BufferAttribute(data.inner, 2));
     geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geo.userData.earIndexStart = data.earIndexStart;
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
 
@@ -138,6 +171,7 @@ export class Cat {
     mesh.onBeforeRender = this.syncJaw;
     this.mesh = mesh;
     this.group.add(mesh);
+    (this.material.userData.uniforms.uEarTipAxis.value as THREE.Vector3).fromArray(data.earTipAxis);
     this.buildFur(geo, mesh, preview);
 
     this.buildEyes(anat.head, s);
@@ -169,6 +203,30 @@ export class Cat {
   setPupil(v: number) {
     this.pupil = v;
     for (const u of this.eyeUniforms) u.uDilate.value = v;
+  }
+
+  createEyeBakeMaterial(side: 'L' | 'R') {
+    return new THREE.ShaderMaterial({
+      uniforms: this.eyeUniforms[side === 'L' ? 0 : 1],
+      vertexShader: `
+        varying vec2 eyeUv;
+        void main() {
+          eyeUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: EYE_FRAG.replace('varying vec3 vEyePos;', 'varying vec2 eyeUv; vec3 vEyePos;') + `
+        void main() {
+          float phi = eyeUv.x * 6.28318530718;
+          float theta = (1.0 - eyeUv.y) * 3.14159265359;
+          vEyePos = vec3(-cos(phi) * sin(theta), cos(theta), sin(phi) * sin(theta));
+          gl_FragColor = sRGBTransferOETF(vec4(eyeColor(), 1.0));
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
   }
 
   resetPose() {

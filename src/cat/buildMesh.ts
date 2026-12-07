@@ -10,12 +10,15 @@ export interface CatMeshData {
   positions: Float32Array; // 스케일 적용된 rest 위치
   normals: Float32Array;
   indices: Uint32Array;
+  earIndexStart: number;
+  earTipAxis: V3; // 왼쪽 귀 끝 방향 (rest 좌표)
   skinIndex: Uint16Array;
   skinWeight: Float32Array;
   canon: Float32Array; // 무늬용 표준 체형 좌표 (성장/체형과 무관하게 고정)
   partA: Float32Array; // (다리, 꼬리, 머리, 발)
   partB: Float32Array; // (귀, 귀 안쪽, 아래턱 덩어리 표시, 눈 구멍까지의 거리 1..0)
   // 입 안쪽 면 (점막으로 칠하고 털을 없앤다). x = 0..1 닫았을 때 머리와 아래턱이 서로 파묻힌 곳,
+  // 귀에서는 x = -1..0 귀 끝 털 마스크,
   // y = 턱을 이 각도(rad)보다 더 벌리면 입 안이 되는 곳 (턱이 지나간 자리. 해당 없으면 NEVER)
   inner: Float32Array;
   buildMs: number;
@@ -285,7 +288,8 @@ export function buildCatMesh(
   if (anat.lip.length) addSurface(anat.lip, { coarse: q.fine * 0.7, fine: q.fine * 0.7 }, 1, anat.prims);
 
   // ---- 귀 ----
-  buildEar(b, anat, P, 1);
+  const earIndexStart = b.idx.length;
+  const earTipAxis = buildEar(b, anat, P, 1);
   buildEar(b, anat, P, -1);
 
   // ---- 표준 체형 좌표 + 스케일 ----
@@ -310,6 +314,8 @@ export function buildCatMesh(
   for (let i = 0; i < n * 3; i++) positions[i] = b.pos[i] * P.scale;
 
   return {
+    earIndexStart,
+    earTipAxis,
     positions,
     normals: Float32Array.from(b.nrm),
     indices: Uint32Array.from(b.idx),
@@ -447,7 +453,8 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
         // 가운데는 분홍 살이 보이게 성기다
         const inward = i / NU; // 0 = 안쪽(머리 가운데 쪽) 가장자리
         const tuft = layer === 1 ? (1 - smooth((vv - 0.3) / 0.6)) * (0.1 + 0.9 * edge * edge) * (1.2 - 0.55 * inward) : 0;
-        b.inn.push(0, 2 + Math.min(1, tuft));
+        const tipFur = smooth((vv - 0.65) / 0.32);
+        b.inn.push(-tipFur, 2 + Math.min(1, tuft));
       }
     }
   }
@@ -485,4 +492,9 @@ function buildEar(b: Builder, anat: Anatomy, P: Proportions, sideSign: 1 | -1) {
   for (let i = 0; i < NU; i++) {
     rim(vid(0, i, NV), vid(0, i + 1, NV), vid(1, i, NV), vid(1, i + 1, NV), vid(0, i, NV - 1));
   }
+  if (phi === 0) return A;
+  // 가장자리 두 곳을 평균하면 한쪽 끝면의 옆 방향으로 기우는 것을 줄일 수 있다.
+  const end = at(0, NV).map((value, k) => (value + at(NU, NV)[k]) * 0.5);
+  const before = at(0, NV - 2).map((value, k) => (value + at(NU, NV - 2)[k]) * 0.5);
+  return norm([end[0] - before[0], end[1] - before[1], end[2] - before[2]]);
 }

@@ -3,6 +3,8 @@
 // 사용자가 GUI 로 맞춘 값을 여기에 기본으로 넣어 둔다. (2026-12-05 사용자 파일 "최선.gato.json" 의 값)
 // 길이 오프셋의 단위는 머리 단위(성체 기준 m, headScale 적용 전)이다.
 
+import { inRange, isRecord } from '../input';
+
 export const TUNE_DEFAULT = {
   // 눈
   eyeGap: 1.07, // 미간 거리 (배율)
@@ -108,6 +110,13 @@ export const TUNE_DEFAULT = {
 
 export type Tune = typeof TUNE_DEFAULT;
 
+export const tuneRanges = new Map<keyof Tune, [number, number]>();
+
+export function validTuneValue(key: keyof Tune, value: unknown): value is number {
+  const range = tuneRanges.get(key);
+  return !!range && inRange(value, Math.min(range[0], TUNE_DEFAULT[key]), Math.max(range[1], TUNE_DEFAULT[key]));
+}
+
 const KEY = 'gato-face-tune';
 const BASE_KEY = 'gato-face-base';
 
@@ -174,17 +183,27 @@ export interface Preset {
 
 /** 예전 형식(조정값만 납작하게 저장)도 읽는다 */
 export function readPreset(raw: unknown): Preset | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  if (r.v === 2 && r.tune && typeof r.tune === 'object') return { v: 2, tune: r.tune as Partial<Tune>, state: (r.state as Record<string, unknown>) ?? {} };
-  return { v: 2, tune: r as Partial<Tune>, state: {} };
+  if (!isRecord(raw)) return null;
+  const values = Object.hasOwn(raw, 'v') ? raw.tune : raw;
+  const state = Object.hasOwn(raw, 'v') && raw.state !== undefined ? raw.state : {};
+  if (Object.hasOwn(raw, 'v') && raw.v !== 2) return null;
+  if (!isRecord(values) || !isRecord(state)) return null;
+  const parsed: Partial<Tune> = {};
+  for (const key of Object.keys(TUNE_DEFAULT) as (keyof Tune)[]) {
+    if (!Object.hasOwn(values, key)) continue;
+    const value = values[key];
+    if (!validTuneValue(key, value)) return null;
+    parsed[key] = value;
+  }
+  if (Object.keys(parsed).length === 0) return null;
+  return { v: 2, tune: parsed, state };
 }
 
 /** 이름 붙여 저장한 케이스들 (브라우저 localStorage) */
 export function loadPresets(): Record<string, unknown> {
   try {
     const v = JSON.parse(localStorage.getItem(PRESET_KEY) ?? '{}') as unknown;
-    return v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+    return isRecord(v) ? v : {};
   } catch {
     return {};
   }
@@ -193,8 +212,9 @@ export function loadPresets(): Record<string, unknown> {
 function storePresets(p: Record<string, unknown>) {
   try {
     localStorage.setItem(PRESET_KEY, JSON.stringify(p));
+    return true;
   } catch {
-    // 저장 불가면 무시
+    return false;
   }
 }
 
@@ -203,33 +223,20 @@ export function makePreset(state: Record<string, unknown>): Preset {
 }
 
 export function savePreset(name: string, state: Record<string, unknown>) {
-  const p = loadPresets();
-  p[name] = makePreset(state);
-  storePresets(p);
+  const p = { ...loadPresets(), [name]: makePreset(state) };
+  return storePresets(p);
 }
 
 export function deletePreset(name: string) {
   const p = loadPresets();
   delete p[name];
-  storePresets(p);
+  return storePresets(p);
 }
 
 /** 케이스의 조정값을 현재 조정값에 적용하고, 나머지 상태를 돌려준다. 케이스에 없는 항목(나중에 추가된 손잡이)은 기본값으로 둔다 */
-export function applyPresetData(raw: unknown): Record<string, unknown> | null {
-  const preset = readPreset(raw);
-  if (!preset) return null;
-  Object.assign(tune, TUNE_DEFAULT);
-  for (const k of Object.keys(tune) as (keyof Tune)[]) {
-    const v = preset.tune[k];
-    if (typeof v === 'number' && Number.isFinite(v)) tune[k] = v;
-  }
+export function applyPresetTune(preset: Preset) {
+  Object.assign(tune, TUNE_DEFAULT, preset.tune);
   saveTune();
-  return preset.state;
-}
-
-export function applyPreset(name: string): Record<string, unknown> | null {
-  const saved = loadPresets()[name];
-  return saved ? applyPresetData(saved) : null;
 }
 
 /** 기본값과 다른 항목만 */

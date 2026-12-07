@@ -1,41 +1,47 @@
-# Gato Simulator
+﻿# Gato Simulator
 
-웹(Three.js)에서 실행되는 3D 고양이 시뮬레이션 게임. 현재 단계는 **기초 고양이 모델 + 리깅 + 랜덤 개체 생성기**입니다.
+Create a procedural 3D cat in your browser, customize its appearance, and watch it explore. The simulator uses Three.js and generates the cat from code.
 
-![치즈 태비 고양이가 원목 바닥에 앉아 있는 화면](docs/screenshot.png)
+![A cat in the Gato Simulator viewer](docs/screenshot.png)
 
-## 실행
+## Run locally
 
 ```bash
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # 타입 검사 + 프로덕션 빌드
+npm ci
+npm run dev
+npm run build
 ```
 
-URL 파라미터: `?seed=123&age=0.2&anim=walk` (age 0 = 생후 약 4주, 1 = 성체)
+Vite prints the local URL on startup. To open a specific cat and pose, append `?seed=123&age=0.2&anim=walk` to that URL. Age runs from 0 (a four-week-old kitten) to 1 (an adult).
 
-## 구조
+## Play
 
-고양이는 에셋 파일 없이 코드로 생성됩니다: **유전자 → 비율 → 골격 → SDF 해부학 → 메시 → 스킨 가중치 → 무늬 셰이더**
+- Use the body-part controls to customize the shape, coat, and eyes. Save a case in the browser or export it as a `.gato.json` file.
+- Turn on **Pet**, then press and drag over the cat. Head strokes make it close its eyes and purr. Drag empty space to orbit.
+- Turn on **Free roam** to let your cat wander, groom, or sleep. Use **Feed**, **Give yarn**, or **Give box** to give it something to do.
+- Use **EN / 한국어** to switch the interface language without resetting your cat.
+- Use **View → Export GLB** to export the rest-pose mesh, skeleton, skin weights, and baked coat and eye textures for Blender or another glTF viewer.
 
-| 파일 | 역할 |
+## Publish on GitHub Pages
+
+Run `npm run build:pages` to write the static site to `docs/`. This keeps the screenshot and project notes and excludes local reference models under `public/ref/`. Use `develop` for ongoing work and merge tested changes, including the generated site, into `main` for release. In **Settings → Pages**, choose **Deploy from a branch** and select **main** and **/docs**. The project site is served at `https://znkim.github.io/gato-simulator/` when Pages is enabled.
+
+## Project layout
+
+| File | Role |
 | --- | --- |
-| `src/cat/genome.ts` | 유전자 정의, 시드 기반 랜덤 생성, 모색 유전학(색소/희석/오렌지/태비/흰색/포인트) → 색상 |
-| `src/cat/rig.ts` | 나이·유전자 → 비율, 본 계층(42개)과 관절 위치 |
-| `src/cat/sdf.ts` | 타원체/둥근 원뿔 SDF, smooth union |
-| `src/cat/anatomy.ts` | 관절 기준으로 몸통·머리·다리·발·꼬리의 근육/뼈 덩어리 배치 |
-| `src/cat/buildMesh.ts` | 비균일 격자 surface nets 메시화(머리는 촘촘하게), 스킨 가중치, 귀 셸, 무늬 좌표 |
-| `src/cat/coatMaterial.ts` | 텍스처 없는 절차적 털 무늬 셰이더 |
-| `src/cat/mouth.ts` | 입 안: 혀와 이빨 (머리·아래턱 표면을 재서 얹는다) |
-| `src/cat/nose.ts` | 코 가죽 형상과 콧구멍 |
-| `src/cat/tune.ts` | 부위별 미세 조정값, 케이스 저장·불러오기 |
-| `src/cat/Cat.ts` | 스킨드 메시 + 골격 + 눈 + 수염 + 코 + 입 안 조립 |
-| `src/cat/animation.ts` | 절차적 자세·애니메이션(대기, 걷기, 달리기, 앉기, 식빵, 그루밍 등), 눈 깜빡임, 귀 움직임 |
-| `src/export.ts` | GLB 내보내기(메시 + 리그) — Blender 후처리용 |
+| `src/cat/genome.ts` | Seeded cat generation and coat genetics |
+| `src/cat/rig.ts` | Age-dependent proportions, joint locations, and the 42-bone hierarchy |
+| `src/cat/sdf.ts`, `src/cat/anatomy.ts` | Signed distance fields and anatomy |
+| `src/cat/buildMesh.ts`, `src/cat/mesh.worker.ts` | Surface nets, skin weights, and background mesh generation |
+| `src/cat/coatMaterial.ts` | Procedural coat markings and shell fur |
+| `src/cat/mouth.ts`, `src/cat/nose.ts`, `src/cat/Cat.ts` | Facial geometry, eyes, whiskers, and skinned mesh assembly |
+| `src/cat/animation.ts` | Procedural poses, gait, and facial movement |
+| `src/roaming.ts`, `src/petting.ts` | Autonomous activities and touch interaction |
+| `src/export.ts` | GLB export with baked coat and eye textures |
 
-## 설계 메모
+Kittens and adults share one bone hierarchy. Coat markings use canonical body coordinates to stay in place across different shapes. In the rest pose, +Y is up, +Z is forward, and +X is the cat's left. Shell fur and procedural motion run in the viewer.
 
-- **연속 성장**: 새끼와 성체가 같은 본 이름·계층을 공유하고 비율만 달라집니다. 회전 기반 애니메이션은 모든 나이에 그대로 적용됩니다.
-- **무늬 고정**: 무늬는 "표준 체형 좌표"(`aCanon`)에서 계산되어, 자라거나 체형이 달라도 같은 개체는 같은 무늬를 유지합니다.
-- **본 방향**: 모든 본은 rest 포즈에서 월드 축 정렬(회전 없음)입니다. +Y 위, +Z 정면, +X 고양이의 왼쪽.
-- **GLB 내보내기**에는 형상·골격·가중치만 들어가며, 셰이더로 계산되는 무늬는 포함되지 않습니다.
+Run `node tools/check-poses.mjs` to check paw contact across body types and `node tools/check-roaming.mjs` to verify play, box entry, and feeding.
+
+[Support Gato Simulator on Buy Me a Coffee](https://buymeacoffee.com/znkim)

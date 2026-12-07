@@ -5,10 +5,12 @@
 import * as THREE from 'three';
 import { PAW_H, TAIL_BONES } from './rig';
 import type { Cat } from './Cat';
+import { tune } from './tune';
 
 export type AnimMode =
   | 'rest' | 'idle' | 'walk' | 'run' | 'sit' | 'loaf' | 'groom' | 'belly' | 'side' | 'stretch'
-  | 'look' | 'stand' | 'crouch' | 'yawn' | 'meow' | 'arch' | 'sleep';
+  | 'look' | 'stand' | 'crouch' | 'yawn' | 'meow' | 'arch' | 'sleep' | 'eat'
+  | 'curl' | 'scratch' | 'groinGroom' | 'hairball' | 'bat' | 'pounce';
 
 /** 시선: target = 바라볼 곳(월드 좌표, 보통 카메라 위치), on = 어느 자세에서든 그쪽을 보게 한다 ('look'·'meow' 는 꺼져 있어도 본다) */
 export interface Gaze { target: THREE.Vector3; on: boolean }
@@ -26,7 +28,6 @@ const TAU = Math.PI * 2;
 const tmp = new THREE.Vector3();
 
 function worldY(cat: Cat, name: string): number {
-  cat.group.updateMatrixWorld(true);
   return cat.bones[name].getWorldPosition(tmp).y - cat.group.position.y;
 }
 
@@ -141,6 +142,36 @@ function poseLoaf(cat: Cat) {
   const th = bisect(apply, -0.6, 0.6);
   apply(th);
   wrapTail(cat, 1, 1.25, 0.42); // 꼬리는 뒤로 뻗지 않고 엉덩이를 돌아 몸 옆으로 말아 붙인다
+}
+
+const eatingPoint = new THREE.Vector3();
+const eatingAngles = new WeakMap<Cat['rest'], number>();
+export const FOOD_HEIGHT = 0.034;
+
+export function eatingMouth(cat: Cat, point: THREE.Vector3) {
+  const { scale, headScale, muzzle } = cat.proportions;
+  return cat.bones.head.localToWorld(point.set(0, -0.033 + tune.muzzleY, 0.083 + muzzle + tune.muzzleZ).multiplyScalar(scale * headScale));
+}
+
+function poseEat(cat: Cat, t: number) {
+  poseLoaf(cat);
+  const { neck1, neck2, head, jaw } = cat.bones;
+  const neck = neck1.rotation.x, throat = neck2.rotation.x, skull = head.rotation.x;
+  const bend = (angle: number) => {
+    neck1.rotation.x = neck + angle;
+    neck2.rotation.x = throat + angle * 0.4;
+    head.rotation.x = skull + angle * 0.6;
+    return eatingMouth(cat, eatingPoint).y - cat.group.position.y - FOOD_HEIGHT * cat.proportions.scale;
+  };
+  let angle = eatingAngles.get(cat.rest);
+  if (angle === undefined) {
+    angle = bisect(bend, 0, 0.55);
+    eatingAngles.set(cat.rest, angle);
+  }
+  bend(angle);
+  const bite = 0.5 + 0.5 * Math.sin(t * 17);
+  head.rotation.x += 0.03 * bite;
+  jaw.rotation.x = 0.08 * bite;
 }
 
 /** 몸의 가장 낮은 곳이 바닥에 닿도록 골반 높이를 맞춘다. pts = [본 이름, 그 둘레 반지름(성체 단위)] */
@@ -303,6 +334,83 @@ function poseSide(cat: Cat, asleep = false) {
     if (asleep && i >= 2) cat.bones[`tail${i}`].rotation.x -= 0.3; // 잘 때는 다리 쪽으로 말아 붙인다
   }
   settle(cat, [['hips', 0.05], ['spine1', 0.056], ['spine2', 0.057], ['spine3', 0.052], ['chest', 0.048], ['head', 0.042 * P.headScale], ['shin.R', 0.02], ['forearm.R', 0.016], ...tailPts(0.014)]);
+}
+
+function poseCurl(cat: Cat) {
+  poseSide(cat, true);
+  const b = cat.bones;
+  b.hips.rotation.z = 1.4;
+  b.spine1.rotation.x = 0.34;
+  b.spine2.rotation.x = 0.4;
+  b.spine3.rotation.x = 0.43;
+  b.chest.rotation.x = 0.34;
+  b.neck1.rotation.x = 0.38;
+  b.neck2.rotation.x = 0.38;
+  b.head.rotation.x = 0.28;
+  settle(cat, [['hips', 0.05], ['spine2', 0.057], ['chest', 0.048], ['head', 0.042 * cat.proportions.headScale]]);
+  wrapTail(cat, 1, 0.42, 0.49);
+}
+
+function poseScratch(cat: Cat, stroke: number) {
+  poseSit(cat);
+  const b = cat.bones;
+  const s = cat.proportions.scale * cat.proportions.headScale;
+  b.neck1.rotation.x += 0.48;
+  b.neck2.rotation.z = -0.2;
+  b.head.rotation.x += 0.4;
+  b.head.rotation.y = 0.32;
+  b['scapula.R'].rotation.x -= 0.35;
+  b['upperArm.R'].rotation.set(-1.15, 0, 0.45);
+  b['forearm.R'].rotation.x = -1.65;
+  b['carpus.R'].rotation.x = 0.8;
+  const target = b.head.localToWorld(reachT.set(-0.047, 0.032 + 0.012 * stroke, 0.018 - 0.008 * stroke).multiplyScalar(s));
+  solvePaw(b['upperArm.R'], b['forearm.R'], b['frontPaw.R'], target);
+  b['frontPaw.R'].rotation.x -= 0.15 + 0.35 * stroke;
+  face.blink = 0.55 + 0.25 * stroke;
+}
+
+function poseGroinGroom(cat: Cat, lick: number) {
+  poseSit(cat);
+  const b = cat.bones;
+  b.hips.rotation.z = -0.21;
+  b['thigh.L'].rotation.set(-1.8, 0, 0.52);
+  b['shin.L'].rotation.x = -0.55;
+  b['hock.L'].rotation.x = 0.35;
+  b['thigh.R'].rotation.z = -0.33;
+  for (const name of ['spine1', 'spine2', 'spine3', 'chest']) b[name].rotation.x += 0.27;
+  b.neck1.rotation.x += 0.75;
+  b.neck2.rotation.x += 0.8;
+  b.head.rotation.set(0.48 + 0.09 * lick, -0.2, 0.18);
+  b.jaw.rotation.x = 0.15 * lick;
+  cat.setTongue(lick);
+  settle(cat, [['hips', 0.057], ['hindPaw.R', PAW_H], ['frontPaw.L', PAW_H], ['frontPaw.R', PAW_H]]);
+}
+
+function poseHairball(cat: Cat, heave: number) {
+  poseCrouch(cat, 0);
+  const b = cat.bones;
+  b.spine1.rotation.x += 0.12 * heave;
+  b.spine2.rotation.x += 0.17 * heave;
+  b.chest.rotation.x -= 0.15 * heave;
+  b.neck1.rotation.x += 0.31 + 0.24 * heave;
+  b.neck2.rotation.x += 0.22 * heave;
+  b.head.rotation.x -= 0.18 + 0.12 * heave;
+  b.jaw.rotation.x = 0.08 + 0.49 * heave;
+  face.earBack = 0.3 + 0.26 * heave;
+  face.blink = 0.86 * heave;
+}
+
+function posePlay(cat: Cat, mode: 'bat' | 'pounce', phase: number) {
+  poseCrouch(cat, 0);
+  const strike = pulse(phase, 0.13, 0.46, 0.57, 0.9);
+  const b = cat.bones;
+  for (const side of mode === 'bat' ? ['.R'] : ['.L', '.R']) {
+    b['upperArm' + side].rotation.x -= 1.32 * strike;
+    b['forearm' + side].rotation.x -= 0.24 * strike;
+    b['carpus' + side].rotation.x += 0.45 * strike;
+  }
+  b.head.rotation.x -= 0.2 * strike;
+  b.tail1.rotation.x += 0.3 * strike;
 }
 
 /** 기지개: 앞발을 앞으로 쭉 뻗고 가슴을 낮추며 엉덩이를 든다 */
@@ -528,7 +636,7 @@ function legPhase(u: number, beta: number, A: number) {
   return { swing: -A * Math.cos(Math.PI * k), lift: Math.sin(Math.PI * k) }; // 들어서 앞으로
 }
 
-interface GaitFit { key: string; A: number; hk: number; stride: number; miss: number; ys: Float32Array }
+interface GaitFit { rest: Cat['rest']; A: number; hk: number; stride: number; miss: number; ys: Float32Array; touchdown: number[] }
 const Y_SAMPLES = 48;
 
 /** 보행 자세를 잡는다. fit 이 없으면 몸 높이는 건드리지 않고, 가장 낮은 발이 바닥에 닿는 데 필요한 높이를 돌려준다 */
@@ -604,17 +712,15 @@ function setGaitPose(cat: Cat, G: Gait, A: number, hk: number, cyc: number, ys: 
 }
 
 function worldZ(cat: Cat, name: string): number {
-  cat.group.updateMatrixWorld(true);
-  return cat.bones[name].getWorldPosition(tmp).z - cat.group.position.z;
+  return cat.group.worldToLocal(cat.bones[name].getWorldPosition(tmp)).z;
 }
 
 const gaitCache = new Map<Gait, GaitFit>();
 /** 체형에 맞춘 보행 값. 앞발과 뒷발의 보폭을 같게 하고, 걷기는 뒷발이 앞발 자국에 내려오도록 각도를 구한다 */
 function gaitParams(cat: Cat, G: Gait): GaitFit {
   const P = cat.proportions;
-  const key = [P.scale, P.legLength, P.bodyLength, P.stance].join();
   const hit = gaitCache.get(G);
-  if (hit && hit.key === key) return hit;
+  if (hit?.rest === cat.rest) return hit;
   const zAt = (A: number, hk: number, cyc: number, paw: string) => {
     cat.resetPose();
     setGaitPose(cat, G, A, hk, cyc, null);
@@ -650,7 +756,8 @@ function gaitParams(cat: Cat, G: Gait): GaitFit {
   }
   // 달릴 때는 다리를 한껏 뻗어도 몸이 주저앉지 않는다 (그 순간에는 발이 떠 있다)
   if (G.run) for (let i = 0; i < Y_SAMPLES; i++) ys[i] = Math.max(ys[i], -0.035 * P.scale);
-  const out: GaitFit = { key, A, ...m, ys };
+  const touchdown = PAWS.map((paw, i) => zAt(A, m.hk, G.off[i], paw));
+  const out: GaitFit = { rest: cat.rest, A, ...m, ys, touchdown };
   cat.resetPose();
   gaitCache.set(G, out);
   return out;
@@ -660,9 +767,71 @@ function poseGait(cat: Cat, G: Gait, t: number, speed: number) {
   const fit = gaitParams(cat, G);
   const rate = G.rate * speed;
   setGaitPose(cat, G, fit.A, fit.hk, t * rate, fit.ys);
+  if (!G.run) plantWalkPaws(cat, G, fit, t * rate);
   gait.amp = fit.A;
   gait.miss = fit.miss;
   gait.speed = (fit.stride / G.beta) * rate;
+}
+
+const legRoot = new THREE.Vector3(), knee = new THREE.Vector3(), foot = new THREE.Vector3();
+const targetFoot = new THREE.Vector3(), legAxis = new THREE.Vector3(), bendAxis = new THREE.Vector3();
+const targetKnee = new THREE.Vector3(), fromJoint = new THREE.Vector3(), toJoint = new THREE.Vector3();
+const localFoot = new THREE.Vector3();
+const jointRotation = new THREE.Quaternion(), parentRotation = new THREE.Quaternion(), pawRotation = new THREE.Quaternion();
+const localRotation = new THREE.Quaternion();
+
+function rotateTowards(bone: THREE.Bone, from: THREE.Vector3, to: THREE.Vector3) {
+  jointRotation.setFromUnitVectors(from.normalize(), to.normalize());
+  bone.parent!.getWorldQuaternion(parentRotation);
+  bone.quaternion.premultiply(localRotation.copy(parentRotation).invert().multiply(jointRotation).multiply(parentRotation));
+}
+
+function plantWalkPaws(cat: Cat, G: Gait, fit: GaitFit, cycle: number) {
+  const P = cat.proportions;
+  // 무릎과 팔꿈치가 뻗을 여유를 주고, 발 끝점은 두 마디의 길이를 유지하며 바닥을 따라간다.
+  cat.bones.hips.position.y -= (cat.genome.shortLegs ? 0.052 : 0.04) * P.scale * P.legLength;
+  for (const [i, name] of PAWS.entries()) {
+    const phase = cycle - G.off[i] - Math.floor(cycle - G.off[i]);
+    const swing = Math.max(0, (phase - G.beta) / (1 - G.beta));
+    const blend = 1 - pulse(swing, 0, 0.22, 0.78, 1);
+    const side = name.slice(-2);
+    const front = name.startsWith('front');
+    const upper = cat.bones[(front ? 'upperArm' : 'thigh') + side];
+    const lower = cat.bones[(front ? 'forearm' : 'shin') + side];
+    const paw = cat.bones[name];
+    paw.getWorldPosition(foot);
+    paw.getWorldQuaternion(pawRotation);
+    const stanceZ = fit.touchdown[i] - fit.stride * Math.min(phase / G.beta, 1);
+    const plantedZ = swing > 0.5 ? fit.touchdown[i] : stanceZ;
+    const floorY = cat.group.position.y + PAW_H * P.scale;
+    cat.group.worldToLocal(localFoot.copy(foot));
+    targetFoot.set(localFoot.x, PAW_H * P.scale, plantedZ);
+    cat.group.localToWorld(targetFoot).lerp(foot, 1 - blend);
+    const clearance = 0.025 * P.scale * Math.sin(Math.PI * swing);
+    targetFoot.y = Math.max(targetFoot.y, floorY + clearance);
+    solvePaw(upper, lower, paw, targetFoot);
+    paw.parent!.getWorldQuaternion(parentRotation);
+    paw.quaternion.copy(parentRotation.invert().multiply(pawRotation));
+  }
+}
+
+function solvePaw(upper: THREE.Bone, lower: THREE.Bone, paw: THREE.Bone, target: THREE.Vector3) {
+  upper.getWorldPosition(legRoot);
+  lower.getWorldPosition(knee);
+  paw.getWorldPosition(foot);
+  const a = knee.distanceTo(legRoot), b = foot.distanceTo(knee);
+  legAxis.subVectors(target, legRoot);
+  const distance = THREE.MathUtils.clamp(legAxis.length(), Math.abs(a - b) + 1e-5, a + b - 1e-5);
+  legAxis.normalize();
+  bendAxis.subVectors(knee, legRoot);
+  bendAxis.addScaledVector(legAxis, -bendAxis.dot(legAxis)).normalize();
+  const along = (a * a - b * b + distance * distance) / (2 * distance);
+  targetKnee.copy(legRoot).addScaledVector(legAxis, along).addScaledVector(bendAxis, Math.sqrt(Math.max(0, a * a - along * along)));
+  targetFoot.copy(legRoot).addScaledVector(legAxis, distance);
+  rotateTowards(upper, fromJoint.subVectors(knee, legRoot), toJoint.subVectors(targetKnee, legRoot));
+  lower.getWorldPosition(knee);
+  paw.getWorldPosition(foot);
+  rotateTowards(lower, fromJoint.subVectors(foot, knee), toJoint.subVectors(targetFoot, knee));
 }
 
 // ---------------- 꼬리가 바닥을 뚫지 않게 ----------------
@@ -677,7 +846,7 @@ function aim(cat: Cat, boneName: string, childName: string | null, x: number, y:
   // 자식이 없으면(발) 발끝 쪽을 기준으로 삼는다
   const v = (childName ? cat.bones[childName].getWorldPosition(vB) : bone.localToWorld(vB.set(0, -0.004, 0.03))).sub(vA);
   if (v.lengthSq() < 1e-12) return;
-  qD.setFromUnitVectors(v.normalize(), vC.set(x, y, z).normalize());
+  qD.setFromUnitVectors(v.normalize(), vC.set(x, y, z).applyQuaternion(cat.group.quaternion).normalize());
   bone.getWorldQuaternion(qA);
   bone.parent!.getWorldQuaternion(qB);
   bone.quaternion.copy(qB.invert().multiply(qD.multiply(qA)));
@@ -698,7 +867,7 @@ function wrapTail(cat: Cat, side: number, a0: number, da: number) {
     if (len < 1e-6) continue;
     const dy = Math.max(-len * 0.95, Math.min(len * 0.3, floor - vA.y));
     const a = Math.min(3.05, a0 + da * (i - 1)); // 뒤(0)에서 옆으로 틀어 앞(π)을 향할 때까지만 돈다
-    vC.set(side * Math.sin(a), 0, -Math.cos(a)).setLength(Math.sqrt(len * len - dy * dy)).setY(dy);
+    vC.set(side * Math.sin(a), 0, -Math.cos(a)).applyQuaternion(cat.group.quaternion).setLength(Math.sqrt(len * len - dy * dy)).setY(dy);
     qD.setFromUnitVectors(v.normalize(), vC.normalize());
     bone.getWorldQuaternion(qA);
     bone.parent!.getWorldQuaternion(qB);
@@ -731,7 +900,7 @@ function clampTail(cat: Cat) {
 }
 
 // 시선을 돌리지 않는 자세 (제 할 일이 있거나 눈을 감고 있다)
-const NO_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['groom', 'yawn', 'sleep', 'run', 'arch', 'crouch']);
+const NO_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['groom', 'yawn', 'sleep', 'run', 'arch', 'crouch', 'eat', 'curl', 'scratch', 'groinGroom', 'hairball', 'bat', 'pounce']);
 const ALWAYS_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['look', 'meow']);
 
 export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overlay = true, gaze: Gaze | null = null) {
@@ -754,7 +923,7 @@ export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overl
 function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay: boolean, gazing: boolean) {
   const b = cat.bones;
   // 자기 머리 움직임이 있는 자세
-  const posed = mode === 'groom' || mode === 'belly' || mode === 'side' || mode === 'stretch' || mode === 'yawn' || mode === 'crouch' || mode === 'arch' || mode === 'sleep';
+  const posed = NO_GAZE.has(mode) || mode === 'belly' || mode === 'side' || mode === 'stretch';
   const still = !(mode === 'idle' || mode === 'walk' || mode === 'run');
   const mv = overlay ? 1 : 0;
   const moving = mode === 'walk' || mode === 'run';
@@ -767,6 +936,11 @@ function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay
   if (mode === 'belly') poseBelly(cat, mv * Math.sin(t * 1.3));
   if (mode === 'side') poseSide(cat);
   if (mode === 'sleep') poseSide(cat, true);
+  if (mode === 'curl') poseCurl(cat);
+  if (mode === 'scratch') poseScratch(cat, overlay ? 0.5 + 0.5 * Math.sin(t * 24) : 0.75);
+  if (mode === 'groinGroom') poseGroinGroom(cat, overlay ? pulse((t % 1.2) / 1.2, 0.1, 0.35, 0.53, 0.8) : 0.8);
+  if (mode === 'hairball') poseHairball(cat, overlay ? pulse(t % 3.1, 0.05, 0.25, 0.31, 0.61) + pulse(t % 3.1, 0.78, 1, 1.14, 1.48) : 1);
+  if (mode === 'bat' || mode === 'pounce') posePlay(cat, mode, t);
   if (mode === 'stretch') poseStretch(cat);
   if (mode === 'stand') poseStand(cat, mv * Math.sin(t * 0.8));
   if (mode === 'arch') poseArch(cat, mv * (0.5 + 0.5 * Math.sin(t * 3.1)));
@@ -774,6 +948,9 @@ function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay
     // 가만히 노리다가 몇 초에 한 번 엉덩이를 빠르게 흔든다
     const x = (t % 4.2) / 4.2;
     poseCrouch(cat, mv * pulse(x, 0.5, 0.58, 0.86, 0.95) * Math.sin(t * 15));
+  }
+  if (mode === 'eat') {
+    poseEat(cat, t);
   }
   // 정지 촬영(overlay 없음)에서는 가장 크게 벌린 순간을 보여 준다
   if (mode === 'yawn') poseYawn(cat, overlay ? pulse((t % 6.5) / 6.5, 0.3, 0.5, 0.68, 0.82) : 1);
@@ -796,7 +973,7 @@ function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay
   if (!overlay) return; // 정지 자세만 (비교/촬영용)
 
   // 공통(자세 위에 더해짐): 호흡, 꼬리 흔들기
-  const asleep = mode === 'sleep';
+  const asleep = mode === 'sleep' || mode === 'curl';
   const breath = Math.sin(t * (asleep ? 1.3 : 2.2));
   b.spine3.scale.x *= 1 + (asleep ? 0.03 : 0.012) * breath;
   b.spine3.scale.y *= 1 + (asleep ? 0.03 : 0.012) * breath;

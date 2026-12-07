@@ -6,13 +6,28 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { animateCat, gait, type AnimMode } from './cat/animation';
-import { applyPreset, applyPresetData, deletePreset, loadPresets, makePreset, resetTune, savePreset, saveTune, tune, setBaseToCurrent, clearBase, tuneBase } from './cat/tune';
+import { applyPresetTune, deletePreset, loadPresets, makePreset, readPreset, resetTune, savePreset, saveTune, tune, setBaseToCurrent, clearBase, tuneBase, tuneRanges, validTuneValue, type Tune } from './cat/tune';
+import { inRange, isRecord, readNumber } from './input';
+import { createPetting } from './petting';
+import { createRoaming } from './roaming';
+import { choose, coatLabel, localize, translate as tr, type Language } from './i18n';
 import { Cat } from './cat/Cat';
 import { coatColors, defaultGenome, randomGenome, type Genome } from './cat/genome';
-import { exportCatGLB } from './export';
 
 const app = document.getElementById('app')!;
 const info = document.getElementById('info')!;
+const caseStatus = document.getElementById('caseStatus')!;
+let caseStatusTimer = 0;
+let caseStatusMessage = () => '';
+function showCaseStatus(message: string, english?: string) {
+  clearTimeout(caseStatusTimer);
+  caseStatusMessage = () => english === undefined ? tr(message) : choose(message, english);
+  caseStatus.textContent = caseStatusMessage();
+  if (message) caseStatusTimer = window.setTimeout(() => {
+    caseStatusMessage = () => '';
+    caseStatus.textContent = '';
+  }, 5000);
+}
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
@@ -190,7 +205,10 @@ function refreshHelpers() {
 
 function ageLabel(a: number) {
   const months = 1 + a * 11;
-  return a >= 0.999 ? '성체 (12개월+)' : months < 2 ? `새끼 (약 ${Math.round(months * 4.3)}주)` : `${months.toFixed(1)}개월`;
+  const weeks = Math.round(months * 4.3);
+  return a >= 0.999 ? choose('성체 (12개월+)', 'Adult (12+ months)')
+    : months < 2 ? choose(`새끼 (약 ${weeks}주)`, `Kitten (~${weeks} weeks)`)
+    : choose(`${months.toFixed(1)}개월`, `${months.toFixed(1)} months`);
 }
 
 function updateInfo() {
@@ -202,25 +220,35 @@ function updateInfo() {
   groundCtrl.updateDisplay();
   markCtrl.updateDisplay();
   const s = cat.stats;
+  const height = (25 * cat.proportions.scale * cat.proportions.legLength).toFixed(0);
   info.innerHTML =
-    `<b>${cat.coatName}</b><br>` +
-    `${ageLabel(view.age)} · 어깨높이 약 ${(25 * cat.proportions.scale * cat.proportions.legLength).toFixed(0)}cm<br>` +
-    `정점 ${s.vertices.toLocaleString()} · 삼각형 ${s.triangles.toLocaleString()} · 본 ${s.bones} · 생성 ${s.ms}ms`;
+    `<b>${coatLabel(cat.coatName)}</b><br>` +
+    `${ageLabel(view.age)} · ${choose(`어깨높이 약 ${height}cm`, `Shoulder height ~${height} cm`)}<br>` +
+    choose(`정점 ${s.vertices.toLocaleString()} · 삼각형 ${s.triangles.toLocaleString()} · 본 ${s.bones} · 생성 ${s.ms}ms`,
+      `${s.vertices.toLocaleString()} vertices · ${s.triangles.toLocaleString()} triangles · ${s.bones} bones · ${s.ms} ms build`);
 }
 
 function frameCamera() {
   if (!view.autoFrame) return;
   const s = cat.proportions.scale;
   const dir = camera.position.clone().sub(controls.target).normalize();
-  controls.target.set(0, 0.17 * s, -0.03 * s);
+  controls.target.set(0, 0.17 * s, -0.03 * s).add(cat.group.position);
   camera.position.copy(controls.target).addScaledVector(dir, 1.25 * s + 0.12);
 }
 
 let fullTimer = 0;
+let previewFrame = 0;
+let shapeVersion = 0;
+let previewJob: AbortController | null = null;
+let fullJob: { controller: AbortController; done: Promise<void> } | null = null;
 let lastScale = cat.proportions.scale;
 function rebuild(preview: boolean) {
   cat.age = view.age;
   cat.rebuild(preview);
+  onMeshRebuilt();
+}
+
+function onMeshRebuilt() {
   refreshHelpers();
   // 보던 화면을 유지한다. 고양이 크기(나이·체격)가 바뀔 때만 같은 부위가 같은 크기로 보이게 비율대로 따라간다
   const s = cat.proportions.scale;
@@ -232,11 +260,52 @@ function rebuild(preview: boolean) {
   lastScale = s;
   updateInfo();
 }
-/** 형태가 바뀌는 변경: 즉시 저해상도 미리보기, 잠시 뒤 고해상도 */
-function shapeChanged() {
-  rebuild(true);
+function finishShapeChange() {
+  if (fullJob) return fullJob.done;
+  cancelAnimationFrame(previewFrame);
   clearTimeout(fullTimer);
-  fullTimer = window.setTimeout(() => rebuild(false), 220);
+  previewFrame = fullTimer = 0;
+  const controller = new AbortController();
+  const done = cat.rebuildInWorker(view.age, false, controller.signal).then((applied) => {
+    if (applied) {
+      previewJob?.abort();
+      onMeshRebuilt();
+    }
+  }).catch((error) => {
+    if (controller.signal.aborted) return;
+    previewJob?.abort();
+    console.warn('메시 작업자를 사용할 수 없어 화면 스레드에서 생성합니다', error);
+    rebuild(false);
+  }).finally(() => {
+    if (fullJob?.controller === controller) fullJob = null;
+  });
+  fullJob = { controller, done };
+  return done;
+}
+
+function previewShape() {
+  previewFrame = 0;
+  const version = shapeVersion;
+  const controller = new AbortController();
+  previewJob = controller;
+  void cat.rebuildInWorker(view.age, true, controller.signal).then((applied) => {
+    if (applied) onMeshRebuilt();
+  }).catch((error) => {
+    if (!controller.signal.aborted) console.warn('미리보기 메시를 만들지 못했습니다', error);
+  }).finally(() => {
+    previewJob = null;
+    if (fullTimer && version !== shapeVersion && !previewFrame) previewFrame = requestAnimationFrame(previewShape);
+  });
+}
+
+/** 연속 입력은 최신 값으로 미리 보이고, 조작이 멈추면 고해상도로 바꾼다. */
+function shapeChanged() {
+  shapeVersion++;
+  fullJob?.controller.abort();
+  fullJob = null;
+  if (!previewJob && !previewFrame) previewFrame = requestAnimationFrame(previewShape);
+  clearTimeout(fullTimer);
+  fullTimer = window.setTimeout(() => void finishShapeChange().catch(console.error), 220);
 }
 function coatChanged() {
   cat.updateCoat();
@@ -304,7 +373,16 @@ const actions = {
     shapeChanged();
     commitHistory();
   },
-  exportGLB: () => exportCatGLB(cat, `cat-${genome.seed}-age${view.age.toFixed(2)}.glb`),
+  exportGLB: async () => {
+    try {
+      const { exportCatGLB } = await import('./export');
+      while (fullTimer || fullJob) await finishShapeChange();
+      await exportCatGLB(renderer, cat, `cat-${genome.seed}-age${view.age.toFixed(2)}.glb`);
+    } catch (error) {
+      console.error(error);
+      showCaseStatus('GLB 파일을 내보내지 못했습니다');
+    }
+  },
 };
 const fGen = withIcon(gui.addFolder('기본 설정'), 'dice');
 fGen.add(actions, 'random').name('랜덤 고양이');
@@ -340,17 +418,18 @@ const tuneActions = {
     const text = JSON.stringify(tune, null, 1); // 전체 항목
     console.log('얼굴 조정값', text);
     navigator.clipboard?.writeText(text).catch(() => {});
-    info.innerHTML = `<b>조정값 전체(${Object.keys(tune).length}개)를 복사했습니다</b>`;
+    const count = Object.keys(tune).length;
+    info.innerHTML = `<b>${choose(`조정값 전체(${count}개)를 복사했습니다`, `Copied all ${count} adjustments.`)}</b>`;
   },
   setBase: () => {
     setBaseToCurrent();
     recenterSliders();
-    info.innerHTML = '<b>지금 값을 기준으로 잡았습니다</b><br>모든 슬라이더가 이 값을 가운데에 두고 양쪽으로 움직입니다';
+    info.innerHTML = `<b>${tr('지금 값을 기준으로 잡았습니다')}</b><br>${tr('모든 슬라이더가 이 값을 가운데에 두고 양쪽으로 움직입니다')}`;
   },
   clearBase: () => {
     clearBase();
     recenterSliders();
-    info.innerHTML = '<b>기준값을 처음 상태로 되돌렸습니다</b> (지금 조정값은 그대로)';
+    info.innerHTML = `<b>${tr('기준값을 처음 상태로 되돌렸습니다')}</b> ${tr('(지금 조정값은 그대로)')}`;
   },
   reset: () => {
     resetTune();
@@ -366,48 +445,52 @@ fGen.add(tuneActions, 'clearBase').name('기준값을 처음 상태로');
 
 const tEye = withIcon(fTune.addFolder('눈'), 'eye');
 tEye.add(view, 'blink', 0, 1, 0.01).name('눈 감아 보기 (확인용)');
-tEye.add(tune, 'eyeGap', 0.6, 1.5, 0.01).name('미간 거리').onChange(tuneChanged);
-tEye.add(tune, 'eyeY', -0.012, 0.012, mm).name('눈 높이').onChange(tuneChanged);
-tEye.add(tune, 'eyeW', 0.5, 1.8, 0.01).name('눈 가로 크기').onChange(tuneChanged);
-tEye.add(tune, 'eyeH', 0.4, 1.8, 0.01).name('눈 세로 크기').onChange(tuneChanged);
-tEye.add(tune, 'eyeTilt', -0.4, 0.4, 0.01).name('눈꼬리 기울기').onChange(tuneChanged);
-tEye.add(tune, 'eyeInner', 0, 2, 0.01).name('안쪽 눈구석 길이 · 뾰족함').onChange(tuneChanged);
-tEye.add(tune, 'eyeOuter', 0, 2, 0.01).name('바깥 눈구석 길이 · 뾰족함').onChange(tuneChanged);
-tEye.add(tune, 'canthus', -0.5, 1.5, 0.01).name('안쪽 눈구석 처짐 (코 쪽)').onChange(tuneChanged);
-tEye.add(tune, 'lidUp', 0.4, 1.6, 0.01).name('윗꺼풀 높이').onChange(tuneChanged);
-tEye.add(tune, 'lidPeak', -0.5, 0.5, 0.01).name('윗꺼풀 꼭짓점 (+ 코 쪽)').onChange(tuneChanged);
-tEye.add(tune, 'lidLow', 0.4, 1.6, 0.01).name('아랫꺼풀 깊이').onChange(tuneChanged);
-tEye.add(tune, 'orbit', 0, 2, 0.01).name('안와 깊이').onChange(tuneChanged);
-tEye.add(tune, 'orbitSize', 0.6, 1.6, 0.01).name('안와 넓이').onChange(tuneChanged);
-tEye.add(tune, 'tearTrough', 0, 1.5, 0.01).name('눈물고랑 (눈 → 코 옆)').onChange(tuneChanged);
-tEye.add(tune, 'irisSize', 0.55, 1.2, 0.01).name('눈동자(홍채) 크기').onChange(tuneChanged);
-tEye.add(tune, 'gaze', -0.2, 0.2, 0.005).name('시선 모음 (+ 안쪽)').onChange(tuneChanged);
-tEye.add(tune, 'eyeDepth', -0.004, 0.004, 0.0002).name('눈알 앞뒤').onChange(tuneChanged);
-tEye.add(tune, 'brow', 0.2, 1.8, 0.01).name('눈썹뼈').onChange(tuneChanged);
-tEye.add(tune, 'ringSize', 0.4, 2.5, 0.01).name('눈 주위 밝은 털: 넓이').onChange(tuneChanged);
-tEye.add(tune, 'ringSoft', 0.1, 3, 0.01).name('눈 주위 밝은 털: 퍼짐').onChange(tuneChanged);
-tEye.add(tune, 'ringAmt', 0, 1.25, 0.01).name('눈 주위 밝은 털: 밝기').onChange(tuneChanged);
-tEye.add(tune, 'tearDark', 0, 1.5, 0.01).name('눈물 자국 (눈 → 콧대 옆): 진하기').onChange(tuneChanged);
-tEye.add(tune, 'tearLineW', 0.3, 3, 0.01).name('눈물 자국: 굵기').onChange(tuneChanged);
-tEye.add(tune, 'tearLen', 0.2, 1.6, 0.01).name('눈물 자국: 길이').onChange(tuneChanged);
-tEye.add(tune, 'linerW', 0.2, 3, 0.01).name('눈 테두리: 두께').onChange(tuneChanged);
-tEye.add(tune, 'linerDark', 0, 1, 0.01).name('눈 테두리: 진하기').onChange(tuneChanged);
+function addTune(folder: GUI, key: keyof Tune, min: number, max: number, step: number) {
+  tuneRanges.set(key, [min, max]);
+  return folder.add(tune, key, min, max, step);
+}
+addTune(tEye, 'eyeGap', 0.6, 1.5, 0.01).name('미간 거리').onChange(tuneChanged);
+addTune(tEye, 'eyeY', -0.012, 0.012, mm).name('눈 높이').onChange(tuneChanged);
+addTune(tEye, 'eyeW', 0.5, 1.8, 0.01).name('눈 가로 크기').onChange(tuneChanged);
+addTune(tEye, 'eyeH', 0.4, 1.8, 0.01).name('눈 세로 크기').onChange(tuneChanged);
+addTune(tEye, 'eyeTilt', -0.4, 0.4, 0.01).name('눈꼬리 기울기').onChange(tuneChanged);
+addTune(tEye, 'eyeInner', 0, 2, 0.01).name('안쪽 눈구석 길이 · 뾰족함').onChange(tuneChanged);
+addTune(tEye, 'eyeOuter', 0, 2, 0.01).name('바깥 눈구석 길이 · 뾰족함').onChange(tuneChanged);
+addTune(tEye, 'canthus', -0.5, 1.5, 0.01).name('안쪽 눈구석 처짐 (코 쪽)').onChange(tuneChanged);
+addTune(tEye, 'lidUp', 0.4, 1.6, 0.01).name('윗꺼풀 높이').onChange(tuneChanged);
+addTune(tEye, 'lidPeak', -0.5, 0.5, 0.01).name('윗꺼풀 꼭짓점 (+ 코 쪽)').onChange(tuneChanged);
+addTune(tEye, 'lidLow', 0.4, 1.6, 0.01).name('아랫꺼풀 깊이').onChange(tuneChanged);
+addTune(tEye, 'orbit', 0, 2, 0.01).name('안와 깊이').onChange(tuneChanged);
+addTune(tEye, 'orbitSize', 0.6, 1.6, 0.01).name('안와 넓이').onChange(tuneChanged);
+addTune(tEye, 'tearTrough', 0, 1.5, 0.01).name('눈물고랑 (눈 → 코 옆)').onChange(tuneChanged);
+addTune(tEye, 'irisSize', 0.55, 1.2, 0.01).name('눈동자(홍채) 크기').onChange(tuneChanged);
+addTune(tEye, 'gaze', -0.2, 0.2, 0.005).name('시선 모음 (+ 안쪽)').onChange(tuneChanged);
+addTune(tEye, 'eyeDepth', -0.004, 0.004, 0.0002).name('눈알 앞뒤').onChange(tuneChanged);
+addTune(tEye, 'brow', 0.2, 1.8, 0.01).name('눈썹뼈').onChange(tuneChanged);
+addTune(tEye, 'ringSize', 0.4, 2.5, 0.01).name('눈 주위 밝은 털: 넓이').onChange(tuneChanged);
+addTune(tEye, 'ringSoft', 0.1, 3, 0.01).name('눈 주위 밝은 털: 퍼짐').onChange(tuneChanged);
+addTune(tEye, 'ringAmt', 0, 1.25, 0.01).name('눈 주위 밝은 털: 밝기').onChange(tuneChanged);
+addTune(tEye, 'tearDark', 0, 1.5, 0.01).name('눈물 자국 (눈 → 콧대 옆): 진하기').onChange(tuneChanged);
+addTune(tEye, 'tearLineW', 0.3, 3, 0.01).name('눈물 자국: 굵기').onChange(tuneChanged);
+addTune(tEye, 'tearLen', 0.2, 1.6, 0.01).name('눈물 자국: 길이').onChange(tuneChanged);
+addTune(tEye, 'linerW', 0.2, 3, 0.01).name('눈 테두리: 두께').onChange(tuneChanged);
+addTune(tEye, 'linerDark', 0, 1, 0.01).name('눈 테두리: 진하기').onChange(tuneChanged);
 const tHead = withIcon(fTune.addFolder('얼굴형 (두상)'), 'face');
-tHead.add(tune, 'headW', 0.8, 1.3, 0.01).name('머리 폭').onChange(tuneChanged);
-tHead.add(tune, 'headH', 0.8, 1.3, 0.01).name('머리 높이').onChange(tuneChanged);
-tHead.add(tune, 'headL', 0.8, 1.3, 0.01).name('머리 앞뒤 길이').onChange(tuneChanged);
-tHead.add(tune, 'forehead', -1, 1, 0.01).name('이마 볼록함').onChange(tuneChanged);
-tHead.add(tune, 'cheekW', 0.5, 1.8, 0.01).name('볼 폭').onChange(tuneChanged);
-tHead.add(tune, 'jawW', 0.6, 1.6, 0.01).name('턱살 (아래턱 크기)').onChange(tuneChanged);
+addTune(tHead, 'headW', 0.8, 1.3, 0.01).name('머리 폭').onChange(tuneChanged);
+addTune(tHead, 'headH', 0.8, 1.3, 0.01).name('머리 높이').onChange(tuneChanged);
+addTune(tHead, 'headL', 0.8, 1.3, 0.01).name('머리 앞뒤 길이').onChange(tuneChanged);
+addTune(tHead, 'forehead', -1, 1, 0.01).name('이마 볼록함').onChange(tuneChanged);
+addTune(tHead, 'cheekW', 0.5, 1.8, 0.01).name('볼 폭').onChange(tuneChanged);
+addTune(tHead, 'jawW', 0.6, 1.6, 0.01).name('턱살 (아래턱 크기)').onChange(tuneChanged);
 const tMuz = withIcon(fTune.addFolder('주둥이'), 'muzzle');
-tMuz.add(tune, 'muzzleY', -0.012, 0.012, mm).name('주둥이 높이').onChange(tuneChanged);
-tMuz.add(tune, 'muzzleZ', -0.012, 0.012, mm).name('주둥이 앞뒤').onChange(tuneChanged);
-tMuz.add(tune, 'muzzleW', 0.6, 1.6, 0.01).name('주둥이 폭').onChange(tuneChanged);
-tMuz.add(tune, 'chin', 0.5, 1.6, 0.01).name('턱 크기').onChange(tuneChanged);
+addTune(tMuz, 'muzzleY', -0.012, 0.012, mm).name('주둥이 높이').onChange(tuneChanged);
+addTune(tMuz, 'muzzleZ', -0.012, 0.012, mm).name('주둥이 앞뒤').onChange(tuneChanged);
+addTune(tMuz, 'muzzleW', 0.6, 1.6, 0.01).name('주둥이 폭').onChange(tuneChanged);
+addTune(tMuz, 'chin', 0.5, 1.6, 0.01).name('턱 크기').onChange(tuneChanged);
 const tNose = withIcon(fTune.addFolder('코'), 'nose');
-tNose.add(tune, 'bridgeW', 0.4, 1.8, 0.01).name('콧대 굵기 (눈 사이)').onChange(tuneChanged);
-tNose.add(tune, 'bridgeTip', 0.4, 1.8, 0.01).name('콧대 굵기 (코끝)').onChange(tuneChanged);
-tNose.add(tune, 'bridgeH', -0.006, 0.006, 0.0002).name('콧대 높이').onChange(tuneChanged);
+addTune(tNose, 'bridgeW', 0.4, 1.8, 0.01).name('콧대 굵기 (눈 사이)').onChange(tuneChanged);
+addTune(tNose, 'bridgeTip', 0.4, 1.8, 0.01).name('콧대 굵기 (코끝)').onChange(tuneChanged);
+addTune(tNose, 'bridgeH', -0.006, 0.006, 0.0002).name('콧대 높이').onChange(tuneChanged);
 // 코 색: 고르면 그 색으로 고정되고, "자동"을 누르면 다시 털색 유전자를 따른다
 const noseUi = {
   color: '#000000',
@@ -422,62 +505,62 @@ const noseColorCtrl = tNose.addColor(noseUi, 'color').name('코 색').onChange((
   cat.updateCoat();
 });
 tNose.add(noseUi, 'auto').name('코 색 자동 (털색 따라)');
-tNose.add(tune, 'noseSize', 0.5, 2, 0.01).name('코 크기').onChange(tuneChanged);
-tNose.add(tune, 'noseW', 0.5, 1.8, 0.01).name('코 폭').onChange(tuneChanged);
-tNose.add(tune, 'noseY', -0.008, 0.008, 0.0002).name('코 높이 (코만)').onChange(tuneChanged);
-tNose.add(tune, 'noseZ', -0.008, 0.008, 0.0002).name('코 앞뒤 (코만)').onChange(tuneChanged);
-tNose.add(tune, 'noseRound', 0, 1, 0.01).name('코 모양 (역삼각 ↔ 둥글게)').onChange(tuneChanged);
-tNose.add(tune, 'noseBulge', 0.4, 2.5, 0.01).name('코 볼록함 (밑바탕)').onChange(tuneChanged);
-tNose.add(tune, 'noseThick', 0, 2.5, 0.01).name('코 가죽 두께').onChange(tuneChanged);
-tNose.add(tune, 'nostril', 0, 2, 0.01).name('콧구멍 크기').onChange(tuneChanged);
-tNose.add(tune, 'noseLen', 0.5, 2.5, 0.01).name('코 길이 (아래로)').onChange(tuneChanged);
-tNose.add(tune, 'noseT', 0, 1, 0.01).name('T자 정도 (꽉 참 ↔ T자)').onChange(tuneChanged);
-tNose.add(tune, 'noseCurl', 0, 1.5, 0.01).name('윗부분 말림').onChange(tuneChanged);
-tNose.add(tune, 'noseBar', 0.3, 2, 0.01).name('윗막대 두께').onChange(tuneChanged);
-tNose.add(tune, 'noseStem', 0.3, 2.5, 0.01).name('가운데 기둥 폭').onChange(tuneChanged);
+addTune(tNose, 'noseSize', 0.5, 2, 0.01).name('코 크기').onChange(tuneChanged);
+addTune(tNose, 'noseW', 0.5, 1.8, 0.01).name('코 폭').onChange(tuneChanged);
+addTune(tNose, 'noseY', -0.008, 0.008, 0.0002).name('코 높이 (코만)').onChange(tuneChanged);
+addTune(tNose, 'noseZ', -0.008, 0.008, 0.0002).name('코 앞뒤 (코만)').onChange(tuneChanged);
+addTune(tNose, 'noseRound', 0, 1, 0.01).name('코 모양 (역삼각 ↔ 둥글게)').onChange(tuneChanged);
+addTune(tNose, 'noseBulge', 0.4, 2.5, 0.01).name('코 볼록함 (밑바탕)').onChange(tuneChanged);
+addTune(tNose, 'noseThick', 0, 2.5, 0.01).name('코 가죽 두께').onChange(tuneChanged);
+addTune(tNose, 'nostril', 0, 2, 0.01).name('콧구멍 크기').onChange(tuneChanged);
+addTune(tNose, 'noseLen', 0.5, 2.5, 0.01).name('코 길이 (아래로)').onChange(tuneChanged);
+addTune(tNose, 'noseT', 0, 1, 0.01).name('T자 정도 (꽉 참 ↔ T자)').onChange(tuneChanged);
+addTune(tNose, 'noseCurl', 0, 1.5, 0.01).name('윗부분 말림').onChange(tuneChanged);
+addTune(tNose, 'noseBar', 0.3, 2, 0.01).name('윗막대 두께').onChange(tuneChanged);
+addTune(tNose, 'noseStem', 0.3, 2.5, 0.01).name('가운데 기둥 폭').onChange(tuneChanged);
 const tMouth = withIcon(fTune.addFolder('인중'), 'philtrum');
-tMouth.add(tune, 'philLen', 0.3, 2.2, 0.01).name('인중 길이').onChange(tuneChanged);
-tMouth.add(tune, 'philW', 0.3, 3, 0.01).name('인중 굵기').onChange(tuneChanged);
-tMouth.add(tune, 'philFlare', 0, 1, 0.01).name('인중 모양 (일자 ↔ 벌어짐)').onChange(tuneChanged);
-tMouth.add(tune, 'mouthDark', 0, 1.6, 0.01).name('인중 진하기').onChange(tuneChanged);
+addTune(tMouth, 'philLen', 0.3, 2.2, 0.01).name('인중 길이').onChange(tuneChanged);
+addTune(tMouth, 'philW', 0.3, 3, 0.01).name('인중 굵기').onChange(tuneChanged);
+addTune(tMouth, 'philFlare', 0, 1, 0.01).name('인중 모양 (일자 ↔ 벌어짐)').onChange(tuneChanged);
+addTune(tMouth, 'mouthDark', 0, 1.6, 0.01).name('인중 진하기').onChange(tuneChanged);
 const tLip = withIcon(fTune.addFolder('입 (윗입술 / 아랫입)'), 'mouth');
 tLip.add(view, 'jawOpen', 0, 1, 0.01).name('입 벌려 보기 (확인용)');
 tLip.add(view, 'tongueOut', 0, 1, 0.01).name('혀 내밀어 보기 (확인용)');
-tLip.add(tune, 'lipFull', 0.5, 1.8, 0.01).name('윗입술 볼록함').onChange(tuneChanged);
-tLip.add(tune, 'lipCleft', 0, 3, 0.01).name('윗입술 가운데 갈라짐').onChange(tuneChanged);
-tLip.add(tune, 'lipDrop', -0.004, 0.006, 0.0002).name('윗입술 처짐').onChange(tuneChanged);
-tLip.add(tune, 'lowLipW', 0.4, 2, 0.01).name('아랫입 폭').onChange(tuneChanged);
-tLip.add(tune, 'lowLipH', 0.4, 2, 0.01).name('아랫입 두께').onChange(tuneChanged);
-tLip.add(tune, 'lowLipD', 0.4, 2, 0.01).name('아랫입 앞뒤 깊이').onChange(tuneChanged);
-tLip.add(tune, 'lowLipY', -0.006, 0.006, 0.0002).name('아랫입 높이').onChange(tuneChanged);
-tLip.add(tune, 'lowLipZ', -0.008, 0.008, 0.0002).name('아랫입 앞뒤 위치').onChange(tuneChanged);
-tLip.add(tune, 'lowLipBump', 0, 2.5, 0.01).name('아랫입 가운데 볼록함').onChange(tuneChanged);
+addTune(tLip, 'lipFull', 0.5, 1.8, 0.01).name('윗입술 볼록함').onChange(tuneChanged);
+addTune(tLip, 'lipCleft', 0, 3, 0.01).name('윗입술 가운데 갈라짐').onChange(tuneChanged);
+addTune(tLip, 'lipDrop', -0.004, 0.006, 0.0002).name('윗입술 처짐').onChange(tuneChanged);
+addTune(tLip, 'lowLipW', 0.4, 2, 0.01).name('아랫입 폭').onChange(tuneChanged);
+addTune(tLip, 'lowLipH', 0.4, 2, 0.01).name('아랫입 두께').onChange(tuneChanged);
+addTune(tLip, 'lowLipD', 0.4, 2, 0.01).name('아랫입 앞뒤 깊이').onChange(tuneChanged);
+addTune(tLip, 'lowLipY', -0.006, 0.006, 0.0002).name('아랫입 높이').onChange(tuneChanged);
+addTune(tLip, 'lowLipZ', -0.008, 0.008, 0.0002).name('아랫입 앞뒤 위치').onChange(tuneChanged);
+addTune(tLip, 'lowLipBump', 0, 2.5, 0.01).name('아랫입 가운데 볼록함').onChange(tuneChanged);
 const tEar = withIcon(fTune.addFolder('귀'), 'ear');
-tEar.add(tune, 'earH', 0.6, 1.6, 0.01).name('귀 높이').onChange(tuneChanged);
-tEar.add(tune, 'earW', 0.4, 2, 0.01).name('귀 가로폭').onChange(tuneChanged);
-tEar.add(tune, 'earTipW', 0.5, 2, 0.01).name('귀 끝 폭 (뾰족 ↔ 뭉툭)').onChange(tuneChanged);
-tEar.add(tune, 'earTilt', -0.4, 0.5, 0.01).name('귀 벌어짐').onChange(tuneChanged);
-tEar.add(tune, 'earFurBack', 0, 2, 0.01).name('귀 뒷면 털').onChange(tuneChanged);
-tEar.add(tune, 'earFurIn', 0, 2.5, 0.01).name('귀 안쪽 긴 털').onChange(tuneChanged);
-tEar.add(tune, 'earX', -0.012, 0.012, mm).name('귀 위치 좌우').onChange(tuneChanged);
-tEar.add(tune, 'earY', -0.012, 0.012, mm).name('귀 위치 높이').onChange(tuneChanged);
-tEar.add(tune, 'earZ', -0.016, 0.016, mm).name('귀 위치 앞뒤').onChange(tuneChanged);
-tEar.add(tune, 'earYaw', -0.8, 0.8, 0.01).name('귀 방향 (옆 ↔ 앞)').onChange(tuneChanged);
+addTune(tEar, 'earH', 0.6, 1.6, 0.01).name('귀 높이').onChange(tuneChanged);
+addTune(tEar, 'earW', 0.4, 2, 0.01).name('귀 가로폭').onChange(tuneChanged);
+addTune(tEar, 'earTipW', 0.5, 2, 0.01).name('귀 끝 폭 (뾰족 ↔ 뭉툭)').onChange(tuneChanged);
+addTune(tEar, 'earTilt', -0.4, 0.5, 0.01).name('귀 벌어짐').onChange(tuneChanged);
+addTune(tEar, 'earFurBack', 0, 2, 0.01).name('귀 뒷면 털').onChange(tuneChanged);
+addTune(tEar, 'earFurIn', 0, 2.5, 0.01).name('귀 안쪽 긴 털').onChange(tuneChanged);
+addTune(tEar, 'earX', -0.012, 0.012, mm).name('귀 위치 좌우').onChange(tuneChanged);
+addTune(tEar, 'earY', -0.012, 0.012, mm).name('귀 위치 높이').onChange(tuneChanged);
+addTune(tEar, 'earZ', -0.016, 0.016, mm).name('귀 위치 앞뒤').onChange(tuneChanged);
+addTune(tEar, 'earYaw', -0.8, 0.8, 0.01).name('귀 방향 (옆 ↔ 앞)').onChange(tuneChanged);
 
 // 골격: 머리통 · 목(경추) · 척추의 위치와 길이
 const tBone = withIcon(fTune.addFolder('골격 (머리통 / 목 / 척추)'), 'bone');
-tBone.add(tune, 'headSize', 0.7, 1.4, 0.01).name('머리통 크기').onChange(tuneChanged);
-tBone.add(tune, 'headY', -0.04, 0.04, 0.001).name('머리통 위아래').onChange(tuneChanged);
-tBone.add(tune, 'headZ', -0.04, 0.04, 0.001).name('머리통 앞뒤').onChange(tuneChanged);
-tBone.add(tune, 'neckLen', 0.4, 2, 0.01).name('목(경추) 길이').onChange(tuneChanged);
-tBone.add(tune, 'neckTilt', -0.5, 1.2, 0.01).name('목 각도 (+ 앞으로)').onChange(tuneChanged);
-tBone.add(tune, 'neckW', 0.6, 1.5, 0.01).name('목 굵기').onChange(tuneChanged);
-tBone.add(tune, 'neckBaseY', -0.04, 0.04, 0.001).name('목 밑동 위아래').onChange(tuneChanged);
-tBone.add(tune, 'neckBaseZ', -0.04, 0.04, 0.001).name('목 밑동 앞뒤').onChange(tuneChanged);
-tBone.add(tune, 'spineLen', 0.7, 1.4, 0.01).name('척추 길이').onChange(tuneChanged);
-tBone.add(tune, 'spineArch', -0.03, 0.04, 0.001).name('등 굽음').onChange(tuneChanged);
-tBone.add(tune, 'chestY', -0.03, 0.03, 0.001).name('가슴 쪽 척추 높이').onChange(tuneChanged);
-tBone.add(tune, 'hipY', -0.03, 0.03, 0.001).name('골반 쪽 척추 높이').onChange(tuneChanged);
+addTune(tBone, 'headSize', 0.7, 1.4, 0.01).name('머리통 크기').onChange(tuneChanged);
+addTune(tBone, 'headY', -0.04, 0.04, 0.001).name('머리통 위아래').onChange(tuneChanged);
+addTune(tBone, 'headZ', -0.04, 0.04, 0.001).name('머리통 앞뒤').onChange(tuneChanged);
+addTune(tBone, 'neckLen', 0.4, 2, 0.01).name('목(경추) 길이').onChange(tuneChanged);
+addTune(tBone, 'neckTilt', -0.5, 1.2, 0.01).name('목 각도 (+ 앞으로)').onChange(tuneChanged);
+addTune(tBone, 'neckW', 0.6, 1.5, 0.01).name('목 굵기').onChange(tuneChanged);
+addTune(tBone, 'neckBaseY', -0.04, 0.04, 0.001).name('목 밑동 위아래').onChange(tuneChanged);
+addTune(tBone, 'neckBaseZ', -0.04, 0.04, 0.001).name('목 밑동 앞뒤').onChange(tuneChanged);
+addTune(tBone, 'spineLen', 0.7, 1.4, 0.01).name('척추 길이').onChange(tuneChanged);
+addTune(tBone, 'spineArch', -0.03, 0.04, 0.001).name('등 굽음').onChange(tuneChanged);
+addTune(tBone, 'chestY', -0.03, 0.03, 0.001).name('가슴 쪽 척추 높이').onChange(tuneChanged);
+addTune(tBone, 'hipY', -0.03, 0.03, 0.001).name('골반 쪽 척추 높이').onChange(tuneChanged);
 
 const fEar = withIcon(gui.addFolder('귀 / 꼬리'), 'tail');
 fEar.add(genome, 'earSize', 0, 1, 0.01).name('귀 크기').onChange(shapeChanged);
@@ -689,6 +772,8 @@ function selectPart(key: string | null) {
   const inTune = PARTS.some(([k, folder]) => k === partOpen && folder.parent === fTune);
   fTune.domElement.style.display = inTune ? '' : 'none';
   cardEl.classList.toggle('open', partOpen !== null);
+  document.body.classList.toggle('adjusting', partOpen !== null);
+  cardEl.inert = partOpen === null;
   chipBtns.forEach((btn, i) => btn.classList.toggle('on', PARTS[i][0] === partOpen));
   store('gato-part', partOpen ?? '');
   syncSide();
@@ -697,8 +782,9 @@ function selectPart(key: string | null) {
 /** 카드가 열려 있으면 고양이가 카드에 가리지 않게 화면 중심을 오른쪽으로 민다 */
 function applyViewShift() {
   const w = window.innerWidth, h = window.innerHeight;
-  const shift = partOpen !== null && document.body.className !== 'noui' ? Math.min(250, w * 0.2) : 0;
-  if (shift) camera.setViewOffset(w, h, -shift, 0, w, h);
+  const open = partOpen !== null && !document.body.classList.contains('noui');
+  if (open && w <= 760) camera.setViewOffset(w, h, 0, Math.min(140, h * 0.16), w, h);
+  else if (open) camera.setViewOffset(w, h, -Math.min(250, w * 0.2), 0, w, h);
   else camera.clearViewOffset();
 }
 
@@ -709,16 +795,55 @@ function caseState(): Record<string, unknown> {
   for (const k of VIEW_KEYS) v[k] = view[k];
   return { genome: { ...genome }, view: v };
 }
-function restoreCase(state: Record<string, unknown>) {
-  // 예전 케이스(조정값만 있음)는 유전자·나이를 건드리지 않는다
-  const g = state.genome as Record<string, unknown> | undefined;
-  if (g) {
-    const base = defaultGenome() as unknown as Record<string, unknown>;
-    for (const k of Object.keys(base)) if (typeof g[k] === typeof base[k]) base[k] = g[k]; // 나중에 추가된 유전자는 기본값
-    Object.assign(genome, base);
+const genomeOptions: Partial<Record<keyof Genome, readonly string[]>> = {
+  earType: ['straight', 'fold', 'curl'],
+  eumelanin: ['black', 'chocolate', 'cinnamon'],
+  orange: ['none', 'orange', 'tortie'],
+  tabby: ['mackerel', 'classic', 'spotted', 'ticked'],
+};
+const validSeed = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value);
+const validFloor = (value: unknown) => FLOORS.some(([key]) => key === value);
+const validAnimation = (value: unknown): value is AnimMode => POSES.some(([key]) => key === value);
+
+function restoreCase(raw: unknown) {
+  const preset = readPreset(raw);
+  if (!preset) return false;
+  const { genome: g, view: v } = preset.state;
+  const nextGenome = defaultGenome();
+  const nextView: Record<string, unknown> = {};
+  if (g !== undefined) {
+    if (!isRecord(g)) return false;
+    for (const key of Object.keys(nextGenome) as (keyof Genome)[]) {
+      if (!Object.hasOwn(g, key)) continue;
+      const value = g[key];
+      const defaultValue = nextGenome[key];
+      if (typeof value !== typeof defaultValue) return false;
+      if (typeof value === 'number' && !(key === 'seed' || key === 'patternSeed' ? validSeed(value) : inRange(value, 0, 1))) return false;
+      if (typeof value === 'string') {
+        const options = genomeOptions[key];
+        const optionalColor = key === 'groundColor' || key === 'markColor' || key === 'noseColor';
+        if (options ? !options.includes(value) : !(optionalColor && value === '') && !/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) return false;
+      }
+      Object.assign(nextGenome, { [key]: value });
+    }
   }
-  const v = state.view as Record<string, unknown> | undefined;
-  if (v) for (const k of VIEW_KEYS) if (typeof v[k] === typeof view[k]) (view as Record<string, unknown>)[k] = v[k];
+  if (v !== undefined) {
+    if (!isRecord(v)) return false;
+    for (const key of VIEW_KEYS) {
+      if (!Object.hasOwn(v, key)) continue;
+      const value = v[key];
+      const valid = key === 'animation' ? validAnimation(value)
+        : key === 'floor' ? validFloor(value)
+        : key === 'seed' ? validSeed(value)
+        : key === 'speed' ? inRange(value, 0.2, 2.5)
+        : typeof view[key] === 'number' ? inRange(value, 0, 1) : typeof value === 'boolean';
+      if (!valid) return false;
+      nextView[key] = value;
+    }
+  }
+  applyPresetTune(preset);
+  if (g !== undefined) Object.assign(genome, nextGenome);
+  Object.assign(view, nextView);
   gui.controllersRecursive().forEach((c) => c.updateDisplay());
   applyLight();
   applyFloor();
@@ -727,10 +852,61 @@ function restoreCase(state: Record<string, unknown>) {
   syncPose();
   shapeChanged();
   commitHistory();
+  return true;
 }
 
 // 오른쪽 위: 털 켜기/끄기, 케이스(이름 붙여 이 PC 브라우저에 보관), 저장
 const topEl = document.getElementById('top')!;
+const petting = createPetting(cat, camera, controls, renderer.domElement);
+const roaming = createRoaming(cat, scene);
+const roamPanel = document.getElementById('roamPanel')!;
+const roamButton = el('button', '자유롭게 두기', topEl);
+roamButton.setAttribute('aria-pressed', 'false');
+roamButton.setAttribute('aria-controls', 'roamPanel');
+const roamLabel = el('span', '', roamPanel);
+roamLabel.setAttribute('role', 'status');
+const foodLabel = el('span', '', roamPanel);
+const roamActions = el('div', '', roamPanel);
+roamActions.className = 'actions';
+const feedButton = el('button', '밥 주기', roamActions);
+const toyButton = el('button', '실타래 주기', roamActions);
+const boxButton = el('button', '박스 주기', roamActions);
+function syncRoaming() {
+  const label = tr(roaming.label);
+  const food = roaming.portions ? choose(`남은 사료 ${roaming.portions}알`, `Kibble left: ${roaming.portions}`) : tr('빈 밥그릇');
+  if (roamLabel.textContent !== label) roamLabel.textContent = label;
+  if (foodLabel.textContent !== food) foodLabel.textContent = food;
+  feedButton.disabled = !roaming.canFeed;
+}
+feedButton.onclick = () => {
+  roaming.feed();
+  syncRoaming();
+};
+toyButton.onclick = () => { roaming.giveToy(); syncRoaming(); };
+boxButton.onclick = () => { roaming.giveBox(); syncRoaming(); };
+const roamCameraOffset = new THREE.Vector3();
+roamButton.onclick = () => {
+  const active = !roaming.active;
+  if (!active) {
+    roamCameraOffset.copy(cat.group.position).setY(0);
+    camera.position.sub(roamCameraOffset);
+    controls.target.sub(roamCameraOffset);
+  }
+  roaming.setActive(active);
+  roamPanel.hidden = !active;
+  roamButton.setAttribute('aria-pressed', String(active));
+  document.body.classList.toggle('roaming', active);
+  if (active) selectPart(null);
+  syncRoaming();
+};
+const petButton = el('button', '쓰다듬기', topEl);
+petButton.setAttribute('aria-pressed', 'false');
+petButton.title = '켜고 고양이 위를 누른 채 움직이세요';
+petButton.onclick = () => {
+  const enabled = petButton.getAttribute('aria-pressed') !== 'true';
+  petButton.setAttribute('aria-pressed', String(enabled));
+  petting.setEnabled(enabled);
+};
 // ---------------- 오른쪽 보기 메뉴: 보는 방법에 관한 것(켜고 끄기, 시점, 조명, 내보내기)을 한곳에 모은다 ----------------
 const sideEl = document.getElementById('side')!;
 const sideToggle = iconBtn('camera', '보기', sideEl);
@@ -841,7 +1017,8 @@ const setSide = (open: boolean) => {
   store('gato-side-open', open ? '1' : '0');
 };
 sideToggle.onclick = () => setSide(sideEl.classList.contains('closed'));
-const caseBtn = iconBtn('down', '케이스 1', topEl);
+const caseBtn = iconBtn('down', '', topEl);
+caseBtn.lastElementChild!.setAttribute('data-live-text', '');
 caseBtn.classList.add('rev');
 const saveBtn = iconBtn('save', '저장', topEl);
 saveBtn.classList.add('primary');
@@ -850,45 +1027,62 @@ el('label', '저장할 이름', popEl).htmlFor = 'caseName';
 const caseName = el('input', '', popEl);
 caseName.id = 'caseName';
 caseName.value = '케이스 1';
+let caseNameIsDefault = true;
 el('label', '저장된 케이스', popEl).htmlFor = 'caseSelect';
 const caseSelect = el('select', '', popEl);
 caseSelect.id = 'caseSelect';
 const popRow = el('div', '', popEl);
 const loadBtn = el('button', '불러오기', popRow);
 const delBtn = el('button', '삭제', popRow);
-const syncCaseLabel = () => (caseBtn.lastElementChild!.textContent = caseName.value.trim() || '케이스');
-caseName.oninput = syncCaseLabel;
-caseBtn.onclick = () => popEl.classList.toggle('open');
+const syncCaseLabel = () => (caseBtn.lastElementChild!.textContent = caseName.value.trim() || tr('케이스'));
+caseName.oninput = () => {
+  caseNameIsDefault = false;
+  syncCaseLabel();
+};
+const setCaseOpen = (open: boolean) => {
+  popEl.classList.toggle('open', open);
+  popEl.inert = !open;
+  caseBtn.setAttribute('aria-expanded', String(open));
+  showCaseStatus('');
+};
+setCaseOpen(false);
+caseBtn.onclick = () => setCaseOpen(!popEl.classList.contains('open'));
 const refreshCases = (pick?: string) => {
   const names = Object.keys(loadPresets());
   const keep = pick ?? caseSelect.value;
   caseSelect.replaceChildren();
   for (const n of names) el('option', n, caseSelect).value = n;
-  if (!names.length) el('option', '(저장된 케이스 없음)', caseSelect).value = '';
+  if (!names.length) el('option', tr('(저장된 케이스 없음)'), caseSelect).value = '';
   if (names.includes(keep)) caseSelect.value = keep;
 };
 refreshCases();
 saveBtn.onclick = () => {
   const name = caseName.value.trim();
   if (!name) {
-    popEl.classList.add('open');
-    info.innerHTML = '<b>저장할 이름을 입력하세요</b>';
+    setCaseOpen(true);
+    showCaseStatus('저장할 이름을 입력하세요');
     return;
   }
-  const existed = name in loadPresets();
-  savePreset(name, caseState());
+  const existed = Object.hasOwn(loadPresets(), name);
+  if (!savePreset(name, caseState())) {
+    showCaseStatus('브라우저에 케이스를 저장하지 못했습니다');
+    return;
+  }
   refreshCases(name);
-  info.innerHTML = `<b>케이스 "${name}" ${existed ? '덮어썼습니다' : '저장했습니다'}</b>`;
+  showCaseStatus(`케이스 "${name}" ${existed ? '덮어썼습니다' : '저장했습니다'}`, `${existed ? 'Overwrote' : 'Saved'} case "${name}".`);
 };
 loadBtn.onclick = () => {
   const name = caseSelect.value;
-  const state = name ? applyPreset(name) : null;
-  if (!state) return;
+  if (!name) return;
+  if (!restoreCase(loadPresets()[name])) {
+    showCaseStatus('케이스 형식이나 값이 올바르지 않습니다');
+    return;
+  }
   caseName.value = name;
+  caseNameIsDefault = false;
   syncCaseLabel();
-  restoreCase(state);
-  popEl.classList.remove('open');
-  info.innerHTML = `<b>케이스 "${name}" 불러왔습니다</b>`;
+  setCaseOpen(false);
+  showCaseStatus(`케이스 "${name}" 불러왔습니다`, `Loaded case "${name}".`);
 };
 // 파일로 내보내기 / 가져오기: 다른 PC·브라우저로 옮기거나 따로 보관할 때
 const fileRow = el('div', '', popEl);
@@ -911,24 +1105,26 @@ caseFile.addEventListener('change', async () => {
   caseFile.value = '';
   if (!file) return;
   try {
-    const state = applyPresetData(JSON.parse(await file.text()));
-    if (!state) throw new Error('형식이 다릅니다');
+    if (!restoreCase(JSON.parse(await file.text()))) throw new Error('Invalid case');
     caseName.value = file.name.replace(/(\.gato)?\.json$/i, '');
+    caseNameIsDefault = false;
     syncCaseLabel();
-    restoreCase(state);
-    popEl.classList.remove('open');
-    info.innerHTML = `<b>파일 "${file.name}" 불러왔습니다</b>`;
-  } catch (e) {
-    info.innerHTML = `<b>파일을 읽지 못했습니다</b><br>${String(e)}`;
+    setCaseOpen(false);
+    showCaseStatus(`파일 "${file.name}" 불러왔습니다`, `Loaded "${file.name}".`);
+  } catch {
+    showCaseStatus('파일을 불러오지 못했습니다. 케이스 형식과 값의 범위를 확인하세요.');
   }
 });
 importBtn.onclick = () => caseFile.click();
 delBtn.onclick = () => {
   const name = caseSelect.value;
   if (!name) return;
-  deletePreset(name);
+  if (!deletePreset(name)) {
+    showCaseStatus('브라우저에서 케이스를 삭제하지 못했습니다');
+    return;
+  }
   refreshCases();
-  info.innerHTML = `<b>케이스 "${name}" 삭제했습니다</b>`;
+  showCaseStatus(`케이스 "${name}" 삭제했습니다`, `Deleted case "${name}".`);
 };
 // 이름을 치는 동안 Ctrl+Z 등 단축키가 고양이 쪽으로 가지 않게 한다
 popEl.addEventListener('keydown', (e) => e.stopPropagation());
@@ -940,6 +1136,7 @@ const POSES: [AnimMode, string][] = [
   ['rest', '기본'], ['idle', '대기'], ['walk', '걷기'], ['run', '달리기'], ['sit', '앉기'], ['look', '쳐다보기'], ['loaf', '식빵'], ['stand', '두 발 서기'], ['crouch', '사냥 자세'],
   // 아랫줄 (끝 칸은 "카메라 보기" 버튼)
   ['groom', '그루밍'], ['yawn', '하품'], ['meow', '야옹'], ['stretch', '기지개'], ['arch', '등 세우기'], ['belly', '발라당'], ['side', '옆으로 눕기'], ['sleep', '잠자기'],
+  ['curl', '둥글게 말아 눕기'], ['scratch', '뒷머리 긁기'], ['groinGroom', '가랑이 그루밍'], ['hairball', '헤어볼 헛구역질'],
 ];
 const poseToggle = iconBtn('pose', '', posesEl);
 poseToggle.classList.add('toggle');
@@ -967,82 +1164,119 @@ const syncPose = () => {
   gazeBtn.classList.toggle('on', view.gaze);
   gazeBtn.setAttribute('aria-pressed', String(view.gaze));
   poseBtns.forEach((btn, i) => btn.classList.toggle('on', POSES[i][0] === view.animation));
-  poseToggle.children[1].textContent = POSES.find((p) => p[0] === view.animation)?.[1] ?? '자세';
+  poseToggle.children[1].textContent = tr(POSES.find((p) => p[0] === view.animation)?.[1] ?? '자세');
 };
 const setPoses = (open: boolean) => {
   posesEl.classList.toggle('closed', !open);
   poseToggle.setAttribute('aria-expanded', String(open));
-  poseToggle.title = open ? '자세 목록 접기' : '자세 목록 펼치기';
+  poseToggle.title = tr(open ? '자세 목록 접기' : '자세 목록 펼치기');
   [...poseBtns, gazeBtn].forEach((btn) => (btn.tabIndex = open ? 0 : -1));
   store('gato-poses-open', open ? '1' : '0');
 };
-poseToggle.onclick = () => setPoses(posesEl.classList.contains('closed'));
+poseToggle.onclick = () => {
+  if (partOpen && matchMedia('(max-width: 760px)').matches) {
+    selectPart(null);
+    setPoses(true);
+  } else {
+    setPoses(posesEl.classList.contains('closed'));
+  }
+};
 
 // URL 파라미터로 초기 상태 지정 (?seed=123&age=0.2&anim=walk)
 const params = new URLSearchParams(location.search);
-if (params.has('seed')) {
-  view.seed = Number(params.get('seed'));
-  Object.assign(genome, randomGenome(view.seed));
+const paramNumber = (key: string, min: number, max: number) => readNumber(params.get(key), min, max);
+const paramUnit = (key: string, fallback: number) => paramNumber(key, 0, 1) ?? fallback;
+function stored(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
 }
-if (params.has('age')) view.age = Number(params.get('age'));
-if (params.has('fur')) genome.furLength = Number(params.get('fur'));
-if (params.has('white')) genome.white = Number(params.get('white'));
-if (params.has('ear')) genome.earType = params.get('ear') as Genome['earType'];
-if (params.has('look') && COAT_LOOKS[params.get('look')!]) Object.assign(genome, COAT_LOOKS[params.get('look')!]);
-if (params.has('anim')) view.animation = params.get('anim') as AnimMode;
-if (params.has('light')) view.light = Number(params.get('light'));
-view.gaze = (params.get('gaze') ?? localStorage.getItem('gato-gaze') ?? '1') === '1';
-view.floor = params.get('floor') ?? localStorage.getItem('gato-floor') ?? view.floor;
+const seed = paramNumber('seed', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+const age = paramNumber('age', 0, 1);
+const fur = paramNumber('fur', 0, 1);
+const white = paramNumber('white', 0, 1);
+const ear = params.get('ear');
+const look = params.get('look');
+if (seed !== undefined && validSeed(seed)) {
+  view.seed = seed;
+  Object.assign(genome, randomGenome(seed));
+}
+view.age = age ?? view.age;
+genome.furLength = fur ?? genome.furLength;
+genome.white = white ?? genome.white;
+if (ear === 'straight' || ear === 'fold' || ear === 'curl') genome.earType = ear;
+if (look && Object.hasOwn(COAT_LOOKS, look)) Object.assign(genome, COAT_LOOKS[look]);
+const anim = params.get('anim');
+if (validAnimation(anim)) view.animation = anim;
+view.light = paramUnit('light', view.light);
+const gazeParam = params.get('gaze');
+view.gaze = (gazeParam === '0' || gazeParam === '1' ? gazeParam : stored('gato-gaze') ?? '1') === '1';
+const floorParam = params.get('floor');
+const savedFloor = stored('gato-floor');
+if (floorParam && validFloor(floorParam)) view.floor = floorParam;
+else if (savedFloor && validFloor(savedFloor)) view.floor = savedFloor;
 applyFloor();
-if (params.has('jaw')) view.jawOpen = Number(params.get('jaw'));
-if (params.has('tongue')) view.tongueOut = Number(params.get('tongue'));
-if (params.has('blink')) view.blink = Number(params.get('blink'));
-if (params.get('nofur') === '1') view.fur = false; // 털·수염 없이 (윤곽 비교용)
-if (params.has('pupil')) {
+view.jawOpen = paramUnit('jaw', view.jawOpen);
+view.tongueOut = paramUnit('tongue', view.tongueOut);
+view.blink = paramUnit('blink', view.blink);
+if (params.get('nofur') === '1') view.fur = false;
+const pupil = paramNumber('pupil', 0, 1);
+if (pupil !== undefined) {
   view.autoPupil = false;
-  view.pupil = Number(params.get('pupil'));
-  cat.setPupil(view.pupil);
+  view.pupil = pupil;
+  cat.setPupil(pupil);
 }
-// ?tune=eyeGap:1.1,eyeH:1.2 처럼 조정값을 일시 적용 (저장하지 않음, 비교 촬영용)
-if (params.has('tune')) {
-  for (const pair of params.get('tune')!.split(',')) {
-    const [k, v] = pair.split(':');
-    if (k in tune && Number.isFinite(Number(v))) (tune as Record<string, number>)[k] = Number(v);
+const fixedTime = paramNumber('t', 0, Number.MAX_SAFE_INTEGER);
+let tuneOverride = false;
+for (const pair of (params.get('tune') ?? '').split(',')) {
+  const [key, raw] = pair.split(':');
+  const value = readNumber(raw, -Infinity, Infinity);
+  if (validTuneValue(key as keyof Tune, value)) {
+    tune[key as keyof Tune] = value;
+    tuneOverride = true;
   }
 }
 applyLight();
-if (params.has('seed') || params.has('age') || params.has('fur') || params.has('white') || params.has('tune') || params.has('ear') || params.has('look')) {
+if (seed !== undefined || age !== undefined || fur !== undefined || white !== undefined || tuneOverride || ear || look) {
   gui.controllersRecursive().forEach((c) => c.updateDisplay());
   rebuild(false);
 }
 if (!view.fur) cat.setFurVisible(false);
 frameCamera();
-// 디버그용 카메라: ?cam=x,y,z,dist,targetY (방향 벡터, 거리 배율, 목표 높이)
-if (params.has('cam')) {
-  const [x, y, z, d = 1, ty = 0.17, tz = -0.03] = params.get('cam')!.split(',').map(Number);
-  const s = cat.proportions.scale;
-  controls.target.set(0, ty * s, tz * s);
-  // ?fov=8 처럼 좁히면 같은 화면 크기를 유지한 채 멀어져서 도면(직교)에 가깝게 보인다
-  const fov = Number(params.get('fov')) || camera.fov;
-  const far = Math.tan((camera.fov * Math.PI) / 360) / Math.tan((fov * Math.PI) / 360);
-  camera.fov = fov;
-  camera.updateProjectionMatrix();
-  camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(x, y, z).normalize(), d * far * (1.25 * s + 0.12));
-  view.autoFrame = false;
+// ?cam=x,y,z,dist,targetY,targetZ (방향 벡터, 거리 배율, 목표 높이와 깊이)
+const camParts = params.get('cam')?.split(',');
+if (camParts && camParts.length >= 3 && camParts.length <= 6) {
+  const values = camParts.map((part) => readNumber(part, -100, 100));
+  const [x, y, z, d = 1, ty = 0.17, tz = -0.03] = values;
+  if (x !== undefined && y !== undefined && z !== undefined && values.every((value) => value !== undefined) && d > 0) {
+    const direction = new THREE.Vector3(x, y, z);
+    if (direction.lengthSq() > 0) {
+      const s = cat.proportions.scale;
+      controls.target.set(0, ty * s, tz * s);
+      const fov = paramNumber('fov', 1, 120) ?? camera.fov;
+      const far = Math.tan((camera.fov * Math.PI) / 360) / Math.tan((fov * Math.PI) / 360);
+      camera.fov = fov;
+      camera.updateProjectionMatrix();
+      camera.position.copy(controls.target).addScaledVector(direction.normalize(), d * far * (1.25 * s + 0.12));
+      view.autoFrame = false;
+    }
+  }
 }
 if (params.get('ui') === '0') document.body.classList.add('noui');
 syncFur();
 syncPose();
 // 지난번에 보던 부위와 자세 막대 상태를 되살린다. ?part=eye, ?poses=0 으로 지정할 수도 있다 (촬영용)
-selectPart(params.get('part') ?? localStorage.getItem('gato-part'));
-setPoses((params.get('poses') ?? localStorage.getItem('gato-poses-open')) !== '0');
-setSide((params.get('side') ?? localStorage.getItem('gato-side-open')) !== '0');
+selectPart(params.get('part') ?? stored('gato-part'));
+setPoses((params.get('poses') ?? stored('gato-poses-open')) !== '0');
+setSide((params.get('side') ?? stored('gato-side-open') ?? (matchMedia('(max-width: 760px)').matches ? '0' : '1')) !== '0');
 // ?ref=/ref/Cat.glb 로 참고 모델을 바로 겹친다 (비교 촬영용). refo=불투명도, refs=크기, refy/refz=위치
 if (params.has('ref')) {
-  if (params.has('refo')) view.refOpacity = Number(params.get('refo'));
-  if (params.has('refs')) view.refScale = Number(params.get('refs'));
-  if (params.has('refy')) view.refY = Number(params.get('refy'));
-  if (params.has('refz')) view.refZ = Number(params.get('refz'));
+  view.refOpacity = paramNumber('refo', 0.05, 1) ?? view.refOpacity;
+  view.refScale = paramNumber('refs', 0.3, 3) ?? view.refScale;
+  view.refY = paramNumber('refy', -0.3, 0.3) ?? view.refY;
+  view.refZ = paramNumber('refz', -0.5, 0.5) ?? view.refZ;
   new GLTFLoader()
     .loadAsync(params.get('ref')!)
     .then((gltf) => setRefModel(gltf.scene))
@@ -1084,7 +1318,27 @@ window.addEventListener('keydown', (e) => {
   (document.activeElement as HTMLElement | null)?.blur?.(); // 입력 중이던 칸의 값을 먼저 확정
   stepHistory(k === 'y' || e.shiftKey ? 1 : -1);
 });
-updateInfo();
+const languageButton = document.querySelector<HTMLButtonElement>('#language')!;
+let language: Language = stored('gato-language') === 'en' ? 'en' : 'ko';
+function applyLanguage(next: Language) {
+  language = next;
+  localize(language, document.body);
+  languageButton.textContent = choose('EN', '한국어');
+  languageButton.setAttribute('aria-label', choose('Switch to English', '한국어로 전환'));
+  if (caseNameIsDefault) caseName.value = tr('케이스 1');
+  syncCaseLabel();
+  refreshCases();
+  caseStatus.textContent = caseStatusMessage();
+  syncPose();
+  poseToggle.title = tr(posesEl.classList.contains('closed') ? '자세 목록 펼치기' : '자세 목록 접기');
+  syncRoaming();
+  updateInfo();
+}
+languageButton.onclick = () => {
+  applyLanguage(language === 'ko' ? 'en' : 'ko');
+  store('gato-language', language);
+};
+applyLanguage(language);
 Object.assign(window, { cat, view, genome, camera, controls, rebuild });
 
 window.addEventListener('resize', () => {
@@ -1135,9 +1389,10 @@ const clock = new THREE.Clock();
 // 고양이가 바라보는 곳: 카메라를 조금 늦게 따라온다 (화면을 돌리면 고개가 뒤따라 돈다)
 const gazeState = { target: new THREE.Vector3(), on: false };
 let gazeReady = false;
+let roamTime = 0;
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
-  const t = params.has('t') ? Number(params.get('t')) : clock.elapsedTime; // ?t=1.2 로 시각을 고정 (촬영용)
+  const t = fixedTime ?? clock.elapsedTime; // ?t=1.2 로 시각을 고정 (촬영용)
   if (view.autoPupil) {
     view.pupil += (pupilForLight(view.light) - view.pupil) * (1 - Math.exp(-dt * 3));
     cat.setPupil(view.pupil);
@@ -1147,12 +1402,28 @@ renderer.setAnimationLoop(() => {
   else gazeState.target.copy(camera.position);
   gazeReady = true;
   gazeState.on = view.gaze;
-  animateCat(cat, view.animation, t, view.speed, !params.has('freeze'), gazeState);
+  if (roaming.active) {
+    const step = Math.min(dt, 0.15);
+    roamTime += step;
+    const animation = roaming.beforeFrame(step);
+    animateCat(cat, animation, roaming.animationTime ?? roamTime, 0.75, true);
+    const move = roaming.afterPose(step);
+    camera.position.add(move);
+    controls.target.add(move);
+    syncRoaming();
+    gait.speed = 0;
+  } else {
+    animateCat(cat, view.animation, t, view.speed, !params.has('freeze'), gazeState);
+  }
   updatePrints(dt);
   if (params.has('gaitdbg')) info.textContent = `각도 ${gait.amp.toFixed(3)} · 자국 오차 ${(gait.miss * 1000).toFixed(1)}mm · 속도 ${gait.speed.toFixed(2)}m/s · 자국 ${prints.length}개`;
-  cat.bones.jaw.rotation.x += view.jawOpen * 0.55; // 아래턱(jaw 본)을 돌려 입을 벌린다
-  if (view.tongueOut > 0) cat.setTongue(view.tongueOut);
-  if (view.blink > 0) cat.setBlink(view.blink);
+  if (!roaming.active) {
+    cat.bones.jaw.rotation.x += view.jawOpen * 0.55;
+    if (view.tongueOut > 0) cat.setTongue(view.tongueOut);
+    if (view.blink > 0) cat.setBlink(view.blink);
+  }
   controls.update();
+  camera.updateMatrixWorld();
+  petting.update(dt, roaming.active ? 0 : view.blink);
   renderer.render(scene, camera);
 });
