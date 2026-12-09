@@ -63,6 +63,9 @@
       #card .lil-gui .lil-gui > .lil-children { border: 0; margin-left: 0; }
       #card .lil-gui .lil-gui { margin: 0; border: 0; }
       #card .lil-gui button { border-radius: 8px; min-height: 30px; }
+      #card .lil-gui .lil-controller.lil-function .lil-name { display: inline-flex; align-items: center; gap: 6px; }
+      #card .lil-gui .lil-controller.lil-function .ico { color: #2f7d5b; }
+      #card .lil-gui .lil-controller.lil-function .ico svg { width: 16px; height: 16px; }
       /* 오른쪽 위: 털 · 케이스 · 저장 */
       #top { right: 16px; top: 16px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
       #top button { box-shadow: 0 1px 3px rgba(32, 38, 31, 0.16); }
@@ -99,7 +102,9 @@
       #side .body button { min-height: 34px; padding: 0 10px; border-radius: 10px; background: #eef1ec; font-weight: 500; }
       #side .body button:hover { background: #e2e7df; }
       #side .body button.on { background: #2f7d5b; color: #fff; }
-      #side .row button { flex: 1 0 auto; justify-content: center; }
+      #side .row button { flex: 1 0 auto; justify-content: center; gap: 6px; }
+      #side .swatch { width: 12px; height: 12px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px rgba(32, 38, 31, 0.25); }
+      #side .body button.on .swatch { box-shadow: 0 0 0 2px #fff; }
       #side .sliders label { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; font-size: 12px; }
       #side .sliders input { width: 100%; margin: 0; accent-color: #2f7d5b; }
       /* 아래: 자세 막대. 손잡이를 누르면 목록이 옆으로 접혔다 펴진다 */
@@ -130,15 +135,17 @@
         background: #fff; font-size: 13px; box-shadow: 0 8px 28px rgba(32, 38, 31, 0.2);
       }
       #roamPanel[hidden] { display: none; }
-      #roamPanel span + span { color: #566054; }
+      #roamPanel > span + span { color: #566054; }
       #roamPanel .actions { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
-      #roamPanel button { font: inherit; border: 0; border-radius: 14px; background: #2f7d5b; color: #fff; padding: 0 12px; min-height: 38px; cursor: pointer; }
+      #roamPanel button { font: inherit; border: 0; border-radius: 14px; background: #2f7d5b; color: #fff; padding: 0 12px 0 10px; min-height: 38px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+      #roamPanel .hint { flex-basis: 100%; text-align: center; font-size: 12px; color: #566054; }
+      #roamPanel .hint:empty { display: none; }
       #roamPanel button:disabled { opacity: 0.55; cursor: default; }
       #utilities { position: fixed; z-index: 10; bottom: 20px; left: 16px; display: flex; gap: 6px; }
       .noui #utilities { display: none; }
       #utilities a, #utilities button {
         border: 0; border-radius: 16px; background: #fff; color: #20261f; font: inherit; font-size: 13px;
-        display: inline-flex; align-items: center; min-height: 36px; padding: 0 11px;
+        display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 11px;
         box-shadow: 0 1px 3px rgba(32, 38, 31, 0.16); cursor: pointer; text-decoration: none;
       }
       #utilities a { background: #ffdd6f; }

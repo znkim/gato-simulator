@@ -80,6 +80,8 @@ scene.add(ground);
 // 그림 파일 없이 캔버스에 그려서 만든다. 지름 3.2m 바닥에 repeat 번 되풀이된다
 type FloorKind = 'plain' | 'wood' | 'darkwood' | 'carpet' | 'rug';
 const FLOORS: [FloorKind, string][] = [['plain', '기본'], ['wood', '원목'], ['darkwood', '어두운 원목'], ['carpet', '어두운 카펫'], ['rug', '밝은 러그']];
+/** 바닥 버튼의 색 견본 */
+const FLOOR_SWATCH: Record<FloorKind, string> = { plain: '#d9dee2', wood: '#b9864f', darkwood: '#5a3a24', carpet: '#2b3039', rug: '#c9bca8' };
 const floorTex = new Map<FloorKind, THREE.Texture>();
 function makeFloorTexture(kind: FloorKind): THREE.Texture {
   const S = 1024;
@@ -346,6 +348,26 @@ ICONS.dice = '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9v.2M
 ICONS.grid = '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l16 9M20 7.5l-16 9M12 3v18"/>';
 ICONS.down = '<path d="M5 9l7 7 7-7"/>';
 ICONS.chevron = '<path d="M9 5l7 7-7 7"/>';
+// 상호작용 · 케이스 · 기타 버튼
+Object.assign(ICONS, {
+  paw: '<ellipse cx="12" cy="16" rx="4.2" ry="3.6"/><circle cx="6.2" cy="10.5" r="1.8"/><circle cx="9.6" cy="6.6" r="1.8"/><circle cx="14.4" cy="6.6" r="1.8"/><circle cx="17.8" cy="10.5" r="1.8"/>',
+  hand: '<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12M11 11.5V5a1.5 1.5 0 0 1 3 0v6.5M14 11.5V6.5a1.5 1.5 0 0 1 3 0V14c0 4-2.5 6.5-6 6.5-2.5 0-4-1.3-5.3-3.3L4 14.3a1.5 1.5 0 0 1 2.4-1.7L8 14.5"/>',
+  bowl: '<path d="M3.5 12h17c0 4.5-3.8 7.5-8.5 7.5S3.5 16.5 3.5 12z"/><circle cx="9" cy="9.4" r="1.3"/><circle cx="12.5" cy="8.4" r="1.3"/><circle cx="15.6" cy="9.8" r="1.3"/>',
+  yarn: '<circle cx="11" cy="11" r="7"/><path d="M5.5 7.5c4 0 8.5 3 10 9M8 4.6c3.5 1.5 7 5 8 10M4.3 12.5c3 .2 6 2.5 7.5 5.4"/><path d="M16.5 16.5c1.5 1.8 3 2.5 4.5 2"/>',
+  box: '<path d="M4 10h16v9.5H4z"/><path d="M4 10L2 6.5h7.5L12 10M20 10l2-3.5h-7.5L12 10"/>',
+  folder: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4l2 2.2h8a1.5 1.5 0 0 1 1.5 1.5v9.3a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
+  trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10.5 11v5.5M13.5 11v5.5"/>',
+  download: '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 19.5h14"/>',
+  upload: '<path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 19.5h14"/>',
+  coffee: '<path d="M5 9h11v5.5a4.5 4.5 0 0 1-4.5 4.5h-2A4.5 4.5 0 0 1 5 14.5z"/><path d="M16 10.5h1.5a2.5 2.5 0 0 1 0 5H16M8.5 3.5c-.8 1 .8 2-.1 3M12 3.5c-.8 1 .8 2-.1 3"/>',
+  globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  reset: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/>',
+  target: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/>',
+  wand: '<path d="M4.5 19.5l10-10M13 6l1.5 1.5M17.5 3.5v3M16 5h3M19.5 10v2.5M18.3 11.3h2.4M9.5 3.5v2M8.5 4.5h2"/>',
+  orbit: '<circle cx="12" cy="12" r="2.2"/><ellipse cx="12" cy="12" rx="9" ry="4"/>',
+});
 const iconEl = (name: string) => {
   const span = document.createElement('span');
   span.className = 'ico';
@@ -356,6 +378,11 @@ const iconEl = (name: string) => {
 const withIcon = (folder: GUI, name: string) => {
   folder.$title.prepend(iconEl(name));
   return folder;
+};
+/** 카드 안 버튼(lil-gui 함수 항목) 이름 앞에 아이콘을 붙인다 */
+const btnIcon = <C extends { $name: HTMLElement }>(controller: C, name: string) => {
+  controller.$name.prepend(iconEl(name));
+  return controller;
 };
 
 const gui = new GUI({ title: '고양이 생성기', width: 320, container: document.getElementById('card')! });
@@ -385,8 +412,8 @@ const actions = {
   },
 };
 const fGen = withIcon(gui.addFolder('기본 설정'), 'dice');
-fGen.add(actions, 'random').name('랜덤 고양이');
-fGen.add(actions, 'reset').name('기본 고양이로');
+btnIcon(fGen.add(actions, 'random').name('랜덤 고양이'), 'dice');
+btnIcon(fGen.add(actions, 'reset').name('기본 고양이로'), 'reset');
 fGen.add(view, 'age', 0, 1, 0.01).name('나이 (새끼 → 성체)').onChange(shapeChanged);
 
 const fBody = withIcon(gui.addFolder('체형 / 골격'), 'body');
@@ -438,10 +465,10 @@ const tuneActions = {
     commitHistory();
   },
 };
-fGen.add(tuneActions, 'copy').name('부위 조정값 전체 복사');
-fGen.add(tuneActions, 'reset').name('부위 조정값을 기준값으로 되돌리기');
-fGen.add(tuneActions, 'setBase').name('지금 값을 기준(슬라이더 가운데)으로 잡기');
-fGen.add(tuneActions, 'clearBase').name('기준값을 처음 상태로');
+btnIcon(fGen.add(tuneActions, 'copy').name('부위 조정값 전체 복사'), 'copy');
+btnIcon(fGen.add(tuneActions, 'reset').name('부위 조정값을 기준값으로 되돌리기'), 'reset');
+btnIcon(fGen.add(tuneActions, 'setBase').name('지금 값을 기준(슬라이더 가운데)으로 잡기'), 'target');
+btnIcon(fGen.add(tuneActions, 'clearBase').name('기준값을 처음 상태로'), 'reset');
 
 const tEye = withIcon(fTune.addFolder('눈'), 'eye');
 tEye.add(view, 'blink', 0, 1, 0.01).name('눈 감아 보기 (확인용)');
@@ -504,7 +531,7 @@ const noseColorCtrl = tNose.addColor(noseUi, 'color').name('코 색').onChange((
   genome.noseColor = v;
   cat.updateCoat();
 });
-tNose.add(noseUi, 'auto').name('코 색 자동 (털색 따라)');
+btnIcon(tNose.add(noseUi, 'auto').name('코 색 자동 (털색 따라)'), 'wand');
 addTune(tNose, 'noseSize', 0.5, 2, 0.01).name('코 크기').onChange(tuneChanged);
 addTune(tNose, 'noseW', 0.5, 1.8, 0.01).name('코 폭').onChange(tuneChanged);
 addTune(tNose, 'noseY', -0.008, 0.008, 0.0002).name('코 높이 (코만)').onChange(tuneChanged);
@@ -615,7 +642,7 @@ const markCtrl = fCoat.addColor(coatUi, 'mark').name('무늬색 · 단색 몸 �
   genome.markColor = v;
   cat.updateCoat();
 });
-fCoat.add(coatUi, 'auto').name('털색 자동 (유전자 따라)');
+btnIcon(fCoat.add(coatUi, 'auto').name('털색 자동 (유전자 따라)'), 'wand');
 fCoat.add(genome, 'markStrength', 0, 1, 0.01).name('무늬 진하기').onChange(coatChanged);
 fCoat.add(genome, 'furLength', 0, 1, 0.01).name('털 길이 (단모 ↔ 장모)').onChange(shapeChanged);
 fCoat.add(genome, 'furRuff', 0, 1, 0.01).name('장모: 목 갈기 · 가슴 털').onChange(coatChanged);
@@ -700,7 +727,7 @@ const refActions = {
   },
 };
 const fRef = withIcon(gui.addFolder('참고 모델 (GLB 겹쳐 보기)'), 'ref');
-fRef.add(refActions, 'load').name('GLB 파일 불러오기');
+btnIcon(fRef.add(refActions, 'load').name('GLB 파일 불러오기'), 'upload');
 fRef.add(view, 'refOpacity', 0.05, 1, 0.01).name('불투명도').onChange(updateRef);
 fRef.add(view, 'refScale', 0.3, 3, 0.01).name('크기').onChange(updateRef);
 fRef.add(view, 'refYaw', -Math.PI, Math.PI, 0.01).name('회전').onChange(updateRef);
@@ -708,7 +735,7 @@ fRef.add(view, 'refX', -0.3, 0.3, 0.001).name('좌우').onChange(updateRef);
 fRef.add(view, 'refY', -0.3, 0.3, 0.001).name('높이').onChange(updateRef);
 fRef.add(view, 'refZ', -0.5, 0.5, 0.001).name('앞뒤').onChange(updateRef);
 fRef.add(view, 'hideCat').name('생성 고양이 숨기기').listen().onChange(updateRef);
-fRef.add(refActions, 'clear').name('참고 모델 제거');
+btnIcon(fRef.add(refActions, 'clear').name('참고 모델 제거'), 'trash');
 // ---------------- 슬라이더 범위: 기준값을 가운데에 둔다 ----------------
 // 범위의 폭은 그대로 두고 가운데만 기준값으로 옮긴다. 그래서 기준을 다시 잡으면 끝에 붙어 있던 슬라이더도 양쪽으로 움직일 수 있다
 type NumCtrl = { object: object; property: string; _min?: number; _max?: number; min(v: number): unknown; max(v: number): unknown; updateDisplay(): unknown };
@@ -860,22 +887,29 @@ const topEl = document.getElementById('top')!;
 const petting = createPetting(cat, camera, controls, renderer.domElement);
 const roaming = createRoaming(cat, scene);
 const roamPanel = document.getElementById('roamPanel')!;
-const roamButton = el('button', '자유롭게 두기', topEl);
+const roamButton = iconBtn('paw', '자유롭게 두기', topEl);
 roamButton.setAttribute('aria-pressed', 'false');
 roamButton.setAttribute('aria-controls', 'roamPanel');
 const roamLabel = el('span', '', roamPanel);
 roamLabel.setAttribute('role', 'status');
 const foodLabel = el('span', '', roamPanel);
+const moodLabel = el('span', '', roamPanel);
 const roamActions = el('div', '', roamPanel);
 roamActions.className = 'actions';
-const feedButton = el('button', '밥 주기', roamActions);
-const toyButton = el('button', '실타래 주기', roamActions);
-const boxButton = el('button', '박스 주기', roamActions);
+const feedButton = iconBtn('bowl', '밥 주기', roamActions);
+const toyButton = iconBtn('yarn', '실타래 주기', roamActions);
+const boxButton = iconBtn('box', '박스 주기', roamActions);
+const roamHint = el('span', '', roamPanel);
+roamHint.className = 'hint';
 function syncRoaming() {
   const label = tr(roaming.label);
   const food = roaming.portions ? choose(`남은 사료 ${roaming.portions}알`, `Kibble left: ${roaming.portions}`) : tr('빈 밥그릇');
   if (roamLabel.textContent !== label) roamLabel.textContent = label;
   if (foodLabel.textContent !== food) foodLabel.textContent = food;
+  const mood = tr(roaming.mood);
+  if (moodLabel.textContent !== mood) moodLabel.textContent = mood;
+  const hint = roaming.hasToy ? tr('바닥을 누르면 실타래가 그쪽으로 굴러갑니다') : '';
+  if (roamHint.textContent !== hint) roamHint.textContent = hint;
   feedButton.disabled = !roaming.canFeed;
 }
 feedButton.onclick = () => {
@@ -899,7 +933,28 @@ roamButton.onclick = () => {
   if (active) selectPart(null);
   syncRoaming();
 };
-const petButton = el('button', '쓰다듬기', topEl);
+// 자유롭게 두기에서 바닥을 짧게 누르면(끌지 않고) 실타래를 그 자리로 굴린다
+const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const throwRay = new THREE.Raycaster();
+const throwPointer = new THREE.Vector2();
+const throwPoint = new THREE.Vector3();
+let pressAt: { x: number; y: number; time: number } | null = null;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  pressAt = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, time: performance.now() } : null;
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const press = pressAt;
+  pressAt = null;
+  if (!press || !roaming.active || petButton.getAttribute('aria-pressed') === 'true') return;
+  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6 || performance.now() - press.time > 450) return;
+  const bounds = renderer.domElement.getBoundingClientRect();
+  throwPointer.set(((e.clientX - bounds.left) / bounds.width) * 2 - 1, 1 - ((e.clientY - bounds.top) / bounds.height) * 2);
+  throwRay.setFromCamera(throwPointer, camera);
+  if (!throwRay.ray.intersectPlane(floorPlane, throwPoint)) return;
+  roaming.throwToy(throwPoint);
+  syncRoaming();
+});
+const petButton = iconBtn('hand', '쓰다듬기', topEl);
 petButton.setAttribute('aria-pressed', 'false');
 petButton.title = '켜고 고양이 위를 누른 채 움직이세요';
 petButton.onclick = () => {
@@ -945,7 +1000,7 @@ for (const [label, dir] of VIEWS) {
     camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...dir).normalize(), d);
   };
 }
-el('button', '전체 보기', viewsEl).onclick = () => {
+iconBtn('expand', '전체 보기', viewsEl).onclick = () => {
   const keep = view.autoFrame;
   view.autoFrame = true;
   frameCamera();
@@ -954,7 +1009,11 @@ el('button', '전체 보기', viewsEl).onclick = () => {
 // 바닥 무늬
 const floorEl = sideGroup('바닥', 'row');
 const floorBtns = FLOORS.map(([kind, label]) => {
-  const btn = el('button', label, floorEl);
+  const btn = el('button', '', floorEl);
+  const swatch = el('span', '', btn);
+  swatch.className = 'swatch';
+  swatch.style.background = FLOOR_SWATCH[kind];
+  el('span', label, btn);
   btn.onclick = () => {
     view.floor = kind;
     store('gato-floor', kind);
@@ -1032,8 +1091,8 @@ el('label', '저장된 케이스', popEl).htmlFor = 'caseSelect';
 const caseSelect = el('select', '', popEl);
 caseSelect.id = 'caseSelect';
 const popRow = el('div', '', popEl);
-const loadBtn = el('button', '불러오기', popRow);
-const delBtn = el('button', '삭제', popRow);
+const loadBtn = iconBtn('folder', '불러오기', popRow);
+const delBtn = iconBtn('trash', '삭제', popRow);
 const syncCaseLabel = () => (caseBtn.lastElementChild!.textContent = caseName.value.trim() || tr('케이스'));
 caseName.oninput = () => {
   caseNameIsDefault = false;
@@ -1086,8 +1145,8 @@ loadBtn.onclick = () => {
 };
 // 파일로 내보내기 / 가져오기: 다른 PC·브라우저로 옮기거나 따로 보관할 때
 const fileRow = el('div', '', popEl);
-const exportBtn = el('button', '파일로 저장', fileRow);
-const importBtn = el('button', '파일 열기', fileRow);
+const exportBtn = iconBtn('download', '파일로 저장', fileRow);
+const importBtn = iconBtn('upload', '파일 열기', fileRow);
 exportBtn.onclick = () => {
   const name = caseName.value.trim() || '고양이';
   const url = URL.createObjectURL(new Blob([JSON.stringify(makePreset(caseState()), null, 1)], { type: 'application/json' }));
@@ -1319,11 +1378,14 @@ window.addEventListener('keydown', (e) => {
   stepHistory(k === 'y' || e.shiftKey ? 1 : -1);
 });
 const languageButton = document.querySelector<HTMLButtonElement>('#language')!;
+const languageText = el('span', '', languageButton);
+languageButton.replaceChildren(iconEl('globe'), languageText);
+document.querySelector('#utilities a')?.prepend(iconEl('coffee'));
 let language: Language = stored('gato-language') === 'en' ? 'en' : 'ko';
 function applyLanguage(next: Language) {
   language = next;
   localize(language, document.body);
-  languageButton.textContent = choose('EN', '한국어');
+  languageText.textContent = choose('EN', '한국어');
   languageButton.setAttribute('aria-label', choose('Switch to English', '한국어로 전환'));
   if (caseNameIsDefault) caseName.value = tr('케이스 1');
   syncCaseLabel();
@@ -1406,14 +1468,16 @@ renderer.setAnimationLoop(() => {
     const step = Math.min(dt, 0.15);
     roamTime += step;
     const animation = roaming.beforeFrame(step);
-    animateCat(cat, animation, roaming.animationTime ?? roamTime, 0.75, true);
+    gazeState.on = roaming.gaze;
+    animateCat(cat, animation, roaming.animationTime ?? roamTime, 0.75, true, gazeState, step);
     const move = roaming.afterPose(step);
     camera.position.add(move);
     controls.target.add(move);
     syncRoaming();
     gait.speed = 0;
   } else {
-    animateCat(cat, view.animation, t, view.speed, !params.has('freeze'), gazeState);
+    const live = !params.has('freeze') && fixedTime === undefined;
+    animateCat(cat, view.animation, t, view.speed, !params.has('freeze'), gazeState, live ? dt : undefined);
   }
   updatePrints(dt);
   if (params.has('gaitdbg')) info.textContent = `각도 ${gait.amp.toFixed(3)} · 자국 오차 ${(gait.miss * 1000).toFixed(1)}mm · 속도 ${gait.speed.toFixed(2)}m/s · 자국 ${prints.length}개`;

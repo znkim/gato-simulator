@@ -903,7 +903,11 @@ function clampTail(cat: Cat) {
 const NO_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['groom', 'yawn', 'sleep', 'run', 'arch', 'crouch', 'eat', 'curl', 'scratch', 'groinGroom', 'hairball', 'bat', 'pounce']);
 const ALWAYS_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['look', 'meow']);
 
-export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overlay = true, gaze: Gaze | null = null) {
+/**
+ * 자세를 만든다. dt(초)를 주면 자세가 바뀔 때 이전 자세에서 새 자세로 부드럽게 넘어간다 (화면용).
+ * dt 를 주지 않으면 그 자세 그대로 (촬영·측정용).
+ */
+export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overlay = true, gaze: Gaze | null = null, dt?: number) {
   cat.resetPose();
   gait.speed = 0;
   const target = gaze && (gaze.on || ALWAYS_GAZE.has(mode)) && !NO_GAZE.has(mode) ? gaze.target : null;
@@ -911,13 +915,78 @@ export function animateCat(cat: Cat, mode: AnimMode, t: number, speed = 1, overl
     animatePose(cat, mode, t, speed, overlay, !!target);
     clampTail(cat);
   }
-  if (!target) return;
-  gazeAt(cat, target, mode === 'walk' ? 0.7 : 1);
-  if (mode === 'look' && overlay) {
-    // 가끔 고개를 갸웃한다
-    const x = (t % 9) / 9;
-    cat.bones.head.rotateZ(0.3 * pulse(x, 0.3, 0.36, 0.58, 0.66) - 0.22 * pulse(x, 0.8, 0.85, 0.93, 0.98));
+  if (target) {
+    gazeAt(cat, target, mode === 'walk' ? 0.7 : 1);
+    if (mode === 'look' && overlay) {
+      // 가끔 고개를 갸웃한다
+      const x = (t % 9) / 9;
+      cat.bones.head.rotateZ(0.3 * pulse(x, 0.3, 0.36, 0.58, 0.66) - 0.22 * pulse(x, 0.8, 0.85, 0.93, 0.98));
+    }
   }
+  if (dt !== undefined) blendPose(cat, `${mode}${target ? '+gaze' : ''}`, dt);
+}
+
+// ---------------- 자세 사이 넘어가기 ----------------
+// 자세가 바뀐 순간의 본 상태(직전 화면)를 기억해 두고, 새 자세를 계산한 뒤 그 위에 섞는다.
+// 바닥에 눕거나 일어나는 자세는 더 천천히 넘어간다.
+const LYING: ReadonlySet<string> = new Set(['loaf', 'belly', 'side', 'sleep', 'curl', 'stretch', 'groinGroom']);
+const QUICK: ReadonlySet<string> = new Set(['walk', 'idle', 'run', 'bat', 'pounce']);
+interface Blend { key: string; from: Float32Array; last: Float32Array; age: number; dur: number; bones: THREE.Bone[] }
+const blends = new WeakMap<Cat, Blend>();
+const STRIDE = 10; // 쿼터니언 4 + 위치 3 + 크기 3
+const bq = new THREE.Quaternion();
+function blendDuration(from: string, to: string) {
+  const a = from.split('+')[0], b = to.split('+')[0];
+  if (a === b) return 0.45; // 시선만 켜고 꺼짐
+  if (LYING.has(a) || LYING.has(b)) return 0.9;
+  if (QUICK.has(a) && QUICK.has(b)) return 0.28;
+  return 0.5;
+}
+function storePose(bones: THREE.Bone[], out: Float32Array) {
+  bones.forEach((bone, i) => {
+    const o = i * STRIDE;
+    bone.quaternion.toArray(out, o);
+    bone.position.toArray(out, o + 4);
+    bone.scale.toArray(out, o + 7);
+  });
+}
+function blendPose(cat: Cat, key: string, dt: number) {
+  const bones = Object.values(cat.bones);
+  let s = blends.get(cat);
+  if (!s || s.bones.length !== bones.length) {
+    s = { key, from: new Float32Array(bones.length * STRIDE), last: new Float32Array(bones.length * STRIDE), age: 1, dur: 0, bones };
+    blends.set(cat, s);
+    storePose(bones, s.last);
+    return;
+  }
+  s.bones = bones; // 다시 만들어진 고양이도 같은 순서의 본을 갖는다
+  if (key !== s.key) {
+    s.from.set(s.last);
+    s.dur = blendDuration(s.key, key);
+    s.age = 0;
+    s.key = key;
+  }
+  s.age += Math.min(dt, 0.1);
+  if (s.age < s.dur) {
+    const w = smooth01(s.age / s.dur);
+    const f = s.from;
+    bones.forEach((bone, i) => {
+      const o = i * STRIDE;
+      bq.fromArray(f, o);
+      bone.quaternion.copy(bq.slerp(bone.quaternion, w));
+      bone.position.set(
+        f[o + 4] + (bone.position.x - f[o + 4]) * w,
+        f[o + 5] + (bone.position.y - f[o + 5]) * w,
+        f[o + 6] + (bone.position.z - f[o + 6]) * w,
+      );
+      bone.scale.set(
+        f[o + 7] + (bone.scale.x - f[o + 7]) * w,
+        f[o + 8] + (bone.scale.y - f[o + 8]) * w,
+        f[o + 9] + (bone.scale.z - f[o + 9]) * w,
+      );
+    });
+  }
+  storePose(bones, s.last);
 }
 
 function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay: boolean, gazing: boolean) {
