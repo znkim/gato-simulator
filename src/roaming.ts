@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Cat } from './cat/Cat';
-import { animateCat, eatingMouth, FOOD_HEIGHT, gait, type AnimMode } from './cat/animation';
+import { animateCat, eatingMouth, feeder, FOOD_HEIGHT, gait, RAISED_HEIGHT, WATER_HEIGHT, type AnimMode } from './cat/animation';
 import { createPlayProps } from './playProps';
 
 const FULL_BOWL = 12;
@@ -10,7 +10,7 @@ const YARN_MIN_X = -0.2, YARN_MAX_X = 0.54, YARN_MIN_Z = -0.41, YARN_MAX_Z = 0.4
 const ROLL_DAMPING = 3.1;
 // 쉬는 동안 한 동작씩 이어 한다. clock = 동작을 처음부터 보여 준다 (하품·야옹처럼 시작과 끝이 있는 동작)
 interface Step { mode: AnimMode; time: number; label: string; clock?: boolean; gaze?: boolean; sleep?: boolean }
-type Activity = 'rest' | 'wander' | 'food' | 'eat' | 'toy' | 'stalk' | 'bat' | 'box' | 'boxed' | 'jump';
+type Activity = 'rest' | 'wander' | 'food' | 'eat' | 'water' | 'drink' | 'toy' | 'stalk' | 'bat' | 'box' | 'boxed' | 'jump';
 type Request = 'food' | 'toy' | 'box';
 
 const random = (min: number, max: number) => min + Math.random() * (max - min);
@@ -20,15 +20,43 @@ const wakeUp = (): Step[] => [
   step('yawn', 5.6, '하품하는 중', { clock: true }),
 ];
 
-export function createRoaming(cat: Cat, scene: THREE.Scene) {
-  const bowl = new THREE.Group();
-  const ceramic = new THREE.MeshStandardMaterial({ color: '#467d70', roughness: 0.38, side: THREE.DoubleSide });
+/** 그릇 하나: 받침대(높이를 바꿀 수 있다)와 그 위의 그릇. dish 에 내용물을 붙인다 */
+function makeFeeder(color: string) {
+  const root = new THREE.Group();
+  const dish = new THREE.Group();
+  const ceramic = new THREE.MeshStandardMaterial({ color, roughness: 0.38, side: THREE.DoubleSide });
   const profile = [[0, 0.002], [0.047, 0.002], [0.061, 0.031], [0.060, FOOD_HEIGHT],
     [0.055, FOOD_HEIGHT], [0.043, 0.012], [0, 0.012]].map(([x, y]) => new THREE.Vector2(x, y));
-  const dish = new THREE.Mesh(new THREE.LatheGeometry(profile, 40), ceramic);
-  dish.castShadow = true;
-  dish.receiveShadow = true;
-  bowl.add(dish);
+  const shell = new THREE.Mesh(new THREE.LatheGeometry(profile, 40), ceramic);
+  shell.castShadow = true;
+  shell.receiveShadow = true;
+  dish.add(shell);
+  // 받침대: 바닥 원판 + 가는 기둥 + 그릇 받침. 앞발이 기둥 양옆을 딛는다
+  const wood = new THREE.MeshStandardMaterial({ color: '#b08a62', roughness: 0.7 });
+  const stand = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.048, 0.006, 32), wood);
+  base.position.y = 0.003;
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 1, 16), wood);
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.006, 32), wood);
+  for (const mesh of [base, post, plate]) {
+    mesh.castShadow = mesh.receiveShadow = true;
+    stand.add(mesh);
+  }
+  root.add(stand, dish);
+  const setHeight = (h: number) => {
+    stand.visible = h > 0;
+    post.scale.y = Math.max(h - 0.012, 0.001);
+    post.position.y = 0.006 + post.scale.y / 2;
+    plate.position.y = h - 0.003;
+    dish.position.y = h;
+  };
+  setHeight(0);
+  return { root, dish, setHeight };
+}
+
+export function createRoaming(cat: Cat, scene: THREE.Scene) {
+  const food = makeFeeder('#467d70');
+  const bowl = food.root;
   const kibbleGeometry = new THREE.IcosahedronGeometry(0.008, 0);
   const kibbleMaterial = new THREE.MeshStandardMaterial({ color: '#8c512e', roughness: 0.82 });
   const kibble = Array.from({ length: FULL_BOWL }, (_, i) => {
@@ -36,12 +64,25 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
     const angle = i * 2.4, radius = 0.01 * Math.sqrt(i);
     piece.position.set(Math.cos(angle) * radius, 0.023 + (i % 3) * 0.002, Math.sin(angle) * radius);
     piece.rotation.set(0.6, angle, i * 0.4);
-    bowl.add(piece);
+    food.dish.add(piece);
     return piece;
   });
   bowl.position.set(0.36, 0, 0.24);
   bowl.visible = false;
   scene.add(bowl);
+  // 물그릇: 늘 물이 차 있다
+  const water = makeFeeder('#4f6c9a');
+  const surface = new THREE.Mesh(
+    new THREE.CircleGeometry(0.0575, 40),
+    new THREE.MeshStandardMaterial({ color: '#7fb4d6', roughness: 0.06, metalness: 0.1, transparent: true, opacity: 0.72 }),
+  );
+  surface.rotation.x = -Math.PI / 2;
+  surface.position.y = WATER_HEIGHT;
+  water.dish.add(surface);
+  const waterBowl = water.root;
+  waterBowl.position.set(0.19, 0, 0.3);
+  waterBowl.visible = false;
+  scene.add(waterBowl);
   const { yarn, box } = createPlayProps(scene);
 
   const goal = new THREE.Vector3(), delta = new THREE.Vector3(), direction = new THREE.Vector3();
@@ -49,7 +90,7 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
   const frameStart = new THREE.Vector3(), boxEntry = new THREE.Vector3(), toyVelocity = new THREE.Vector3();
   const jumpFrom = new THREE.Vector3(), jumpTo = new THREE.Vector3();
   let rig: Cat['rest'] | undefined;
-  let foodReach = 0;
+  let foodReach = 0, waterReach = 0;
   let portions = 0;
   let active = false;
   let state: Activity = 'rest';
@@ -67,7 +108,22 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
   let lastBeg = -Infinity, clock = 0;
   let scale = 1;
   // 욕구 (0~1): 시간이 지나며 배고파지고, 졸려지고, 놀고 싶어진다
-  const needs = { hunger: 0.3, energy: 0.8, play: 0.45 };
+  const needs = { hunger: 0.3, energy: 0.8, play: 0.45, thirst: 0.25 };
+  let drinkTime = 0;
+
+  /** 밥·물을 먹을 때 입이 몸 앞 얼마나 먼 곳에 오는지 (그 자리에 그릇이 오도록 다가간다) */
+  function measureReach() {
+    const keep = cat.group.position.clone(), turn = cat.group.rotation.y;
+    cat.group.position.set(0, 0, 0);
+    cat.group.rotation.y = 0;
+    cat.group.updateMatrixWorld(true);
+    animateCat(cat, 'eat', 0, 1, false);
+    foodReach = cat.group.worldToLocal(eatingMouth(cat, bitePoint)).z;
+    animateCat(cat, 'drink', 0, 1, false);
+    waterReach = cat.group.worldToLocal(eatingMouth(cat, bitePoint)).z;
+    cat.group.position.copy(keep);
+    cat.group.rotation.y = turn;
+  }
 
   function showFood() {
     kibble.forEach((piece, i) => { piece.visible = i < portions; });
@@ -97,6 +153,10 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
   function choose(): Step {
     if (needs.hunger > 0.65 && portions > 0) {
       state = 'food';
+      return step('idle', 0, '');
+    }
+    if (needs.thirst > 0.6) {
+      state = 'water';
       return step('idle', 0, '');
     }
     if (needs.hunger > 0.8 && portions === 0 && clock - lastBeg > 45) {
@@ -143,7 +203,7 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
     const angle = Math.random() * Math.PI * 2;
     const radius = 0.25 + Math.random() * 0.32;
     goal.set(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
-    if (goal.distanceToSquared(bowl.position) < 0.18 ** 2 || (hasBox && goal.distanceToSquared(box.position) < 0.30 ** 2)) {
+    if (goal.distanceToSquared(bowl.position) < 0.18 ** 2 || goal.distanceToSquared(waterBowl.position) < 0.18 ** 2 || (hasBox && goal.distanceToSquared(box.position) < 0.30 ** 2)) {
       goal.set(0, 0, -radius);
     }
     state = 'wander';
@@ -247,6 +307,7 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
   function updateNeeds(dt: number) {
     const sleeping = (state === 'rest' || state === 'boxed') && current.sleep;
     needs.hunger = Math.min(1, needs.hunger + dt / 300);
+    if (state !== 'drink') needs.thirst = Math.min(1, needs.thirst + dt / 240);
     needs.energy = THREE.MathUtils.clamp(needs.energy + (sleeping ? dt / 22 : -dt / (state === 'toy' || state === 'bat' ? 110 : 260)), 0, 1);
     if (state !== 'toy' && state !== 'bat' && state !== 'stalk') needs.play = Math.min(1, needs.play + dt / 150);
   }
@@ -277,6 +338,16 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
     get active() { return active; },
     get portions() { return portions; },
     get canFeed() { return portions < FULL_BOWL; },
+    get raised() { return feeder.height > 0; },
+    /** 그릇을 받침대에 올린다(서서 먹는다) / 바닥에 내린다 */
+    setRaised(value: boolean) {
+      feeder.height = value ? RAISED_HEIGHT : 0;
+      food.setHeight(feeder.height);
+      water.setHeight(feeder.height);
+      measureReach();
+      if (state === 'eat') state = 'food';
+      if (state === 'drink') state = 'water';
+    },
     get hasToy() { return hasToy; },
     get needs() { return needs; },
     /** 고양이가 카메라(사람)를 보는 중 */
@@ -289,6 +360,7 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
     get mood() {
       if (needs.energy < 0.3) return '졸려요';
       if (needs.hunger > 0.65) return '배고파요';
+      if (needs.thirst > 0.7) return '목말라요';
       if (needs.play > 0.7) return '놀고 싶어요';
       return '기분 좋아요';
     },
@@ -300,11 +372,13 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
       if (state === 'box') return '박스로 가는 중';
       if (state === 'jump') return '뛰어오르는 중';
       if (state === 'eat') return '밥 먹는 중';
+      if (state === 'water') return '물그릇으로 가는 중';
+      if (state === 'drink') return '물 마시는 중';
       if (state === 'wander') return '돌아다니는 중';
       return current.label;
     },
     setActive(value: boolean) {
-      active = bowl.visible = value;
+      active = bowl.visible = waterBowl.visible = value;
       yarn.visible = value && hasToy;
       box.visible = value && hasBox;
       pending = null;
@@ -357,15 +431,16 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
       frameStart.copy(cat.group.position);
       if (cat.rest !== rig) {
         rig = cat.rest;
-        animateCat(cat, 'eat', 0, 1, false);
-        foodReach = cat.group.worldToLocal(eatingMouth(cat, bitePoint)).z;
+        measureReach();
         scale = cat.proportions.scale;
         bowl.scale.setScalar(scale);
+        waterBowl.scale.setScalar(scale);
         box.scale.setScalar(scale);
         boxEntry.copy(box.position).add(direction.set(0, 0, -0.33 * scale));
         yarn.scale.setScalar(scale);
         yarn.position.y = 0.032 * scale;
         if (state === 'eat') state = 'food';
+        if (state === 'drink') state = 'water';
       }
       clock += dt;
       stepTime += dt;
@@ -400,6 +475,12 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
         }
         return animation;
       }
+      if (state === 'drink') {
+        drinkTime -= dt;
+        needs.thirst = Math.max(0, needs.thirst - dt * 0.16);
+        if (drinkTime <= 0 || needs.thirst <= 0) rest();
+        return animation;
+      }
       if (state === 'stalk') {
         remaining -= dt;
         animation = 'crouch';
@@ -423,13 +504,23 @@ export function createRoaming(cat: Cat, scene: THREE.Scene) {
         return animation;
       }
       if (state === 'food') {
-        goal.copy(bowl.position).addScaledVector(direction.set(0, 0, -1), foodReach);
+        goal.copy(bowl.position).setY(0).addScaledVector(direction.set(0, 0, -1), foodReach);
         if (approach(dt, true) && face(0, dt)) {
           state = 'eat';
           cat.group.rotation.y = 0;
           animation = 'eat';
           biteTime = BITE_TIME;
           bites = 0;
+        }
+        return animation;
+      }
+      if (state === 'water') {
+        goal.copy(waterBowl.position).setY(0).addScaledVector(direction.set(0, 0, -1), waterReach);
+        if (approach(dt, true) && face(0, dt)) {
+          state = 'drink';
+          cat.group.rotation.y = 0;
+          animation = 'drink';
+          drinkTime = random(4, 6.5);
         }
         return animation;
       }

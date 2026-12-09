@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { animateCat, gait, type AnimMode } from './cat/animation';
+import { animateCat, feeder, gait, RAISED_HEIGHT, type AnimMode } from './cat/animation';
 import { applyPresetTune, deletePreset, loadPresets, makePreset, readPreset, resetTune, savePreset, saveTune, tune, setBaseToCurrent, clearBase, tuneBase, tuneRanges, validTuneValue, type Tune } from './cat/tune';
 import { inRange, isRecord, readNumber } from './input';
 import { createPetting } from './petting';
@@ -367,6 +367,7 @@ Object.assign(ICONS, {
   target: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/>',
   wand: '<path d="M4.5 19.5l10-10M13 6l1.5 1.5M17.5 3.5v3M16 5h3M19.5 10v2.5M18.3 11.3h2.4M9.5 3.5v2M8.5 4.5h2"/>',
   orbit: '<circle cx="12" cy="12" r="2.2"/><ellipse cx="12" cy="12" rx="9" ry="4"/>',
+  stand: '<path d="M5 6.5h14c0 3-3 5-7 5s-7-2-7-5zM12 11.5v7M8 19.5h8"/>',
 });
 const iconEl = (name: string) => {
   const span = document.createElement('span');
@@ -890,17 +891,27 @@ const roamPanel = document.getElementById('roamPanel')!;
 const roamButton = iconBtn('paw', '자유롭게 두기', topEl);
 roamButton.setAttribute('aria-pressed', 'false');
 roamButton.setAttribute('aria-controls', 'roamPanel');
+// 상태 글자는 칸 폭을 고정해 둔다 (글자가 바뀔 때 패널 크기가 출렁이지 않게)
 const roamLabel = el('span', '', roamPanel);
+roamLabel.className = 'stat act';
 roamLabel.setAttribute('role', 'status');
 const foodLabel = el('span', '', roamPanel);
+foodLabel.className = 'stat food';
 const moodLabel = el('span', '', roamPanel);
+moodLabel.className = 'stat mood';
 const roamActions = el('div', '', roamPanel);
 roamActions.className = 'actions';
 const feedButton = iconBtn('bowl', '밥 주기', roamActions);
 const toyButton = iconBtn('yarn', '실타래 주기', roamActions);
 const boxButton = iconBtn('box', '박스 주기', roamActions);
-const roamHint = el('span', '', roamPanel);
-roamHint.className = 'hint';
+// 그릇을 받침대에 올리면 서서 먹고 마신다
+const standButton = iconBtn('stand', '그릇 받침대', roamActions);
+standButton.setAttribute('aria-pressed', 'false');
+standButton.onclick = () => {
+  roaming.setRaised(!roaming.raised);
+  standButton.setAttribute('aria-pressed', String(roaming.raised));
+  syncRoaming();
+};
 function syncRoaming() {
   const label = tr(roaming.label);
   const food = roaming.portions ? choose(`남은 사료 ${roaming.portions}알`, `Kibble left: ${roaming.portions}`) : tr('빈 밥그릇');
@@ -908,8 +919,6 @@ function syncRoaming() {
   if (foodLabel.textContent !== food) foodLabel.textContent = food;
   const mood = tr(roaming.mood);
   if (moodLabel.textContent !== mood) moodLabel.textContent = mood;
-  const hint = roaming.hasToy ? tr('바닥을 누르면 실타래가 그쪽으로 굴러갑니다') : '';
-  if (roamHint.textContent !== hint) roamHint.textContent = hint;
   feedButton.disabled = !roaming.canFeed;
 }
 feedButton.onclick = () => {
@@ -1044,6 +1053,27 @@ const pupilIn = sideSlider('동공 크기', 'pupil', 0, 1, (v) => {
   cat.setPupil(v);
   syncSide();
 });
+// 털 렌더링 품질: 겹 수(무게)와 가닥 밀도. 느린 PC 에서는 낮춘다. 이 브라우저에 기억한다
+const qualityEl = sideGroup('털 품질', 'sliders');
+const furQuality = { layers: readNumber(stored('gato-fur-layers') ?? '', 0.3, 1.6) ?? 1, density: readNumber(stored('gato-fur-density') ?? '', 0.5, 1.6) ?? 1 };
+const qualitySlider = (label: string, key: 'layers' | 'density', min: number, max: number) => {
+  const row = el('label', label, qualityEl);
+  const input = el('input', '', row);
+  input.type = 'range';
+  input.min = String(min);
+  input.max = String(max);
+  input.step = '0.05';
+  input.value = String(furQuality[key]);
+  input.onchange = input.oninput = () => {
+    furQuality[key] = Number(input.value);
+    cat.setFurQuality(furQuality.layers, furQuality.density);
+    store(`gato-fur-${key}`, input.value);
+  };
+  return input;
+};
+qualitySlider('털 겹 수', 'layers', 0.3, 1.6);
+qualitySlider('털 밀도', 'density', 0.5, 1.6);
+cat.setFurQuality(furQuality.layers, furQuality.density);
 // 내보내기 · 참고
 const outEl = sideGroup('내보내기 · 참고', 'grid');
 iconBtn('camera', '화면 캡처', outEl).onclick = () => {
@@ -1268,7 +1298,10 @@ genome.white = white ?? genome.white;
 if (ear === 'straight' || ear === 'fold' || ear === 'curl') genome.earType = ear;
 if (look && Object.hasOwn(COAT_LOOKS, look)) Object.assign(genome, COAT_LOOKS[look]);
 const anim = params.get('anim');
-if (validAnimation(anim)) view.animation = anim;
+// 자유롭게 두기에서만 쓰는 자세도 촬영용으로 URL 에서는 지정할 수 있다 (?anim=bat&t=0.5&freeze=1)
+const URL_ONLY_POSES: readonly string[] = ['bat', 'pounce', 'eat', 'drink'];
+if (validAnimation(anim) || (anim && URL_ONLY_POSES.includes(anim))) view.animation = anim as AnimMode;
+if (params.get('bowl') === 'raised') feeder.height = RAISED_HEIGHT; // 그릇을 받침대에 올린다 (서서 먹는다)
 view.light = paramUnit('light', view.light);
 const gazeParam = params.get('gaze');
 view.gaze = (gazeParam === '0' || gazeParam === '1' ? gazeParam : stored('gato-gaze') ?? '1') === '1';

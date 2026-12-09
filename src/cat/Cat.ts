@@ -56,6 +56,8 @@ export class Cat {
   private furGroup = new THREE.Group();
   private shellMats: CoatMaterial[] = [];
   furVisible = true;
+  /** 털 렌더링 품질: layers = 털 겹 수 배율(겹이 많을수록 털이 부드럽고 무겁다), density = 가닥 밀도 배율(높을수록 가늘고 촘촘하다) */
+  furQuality = { layers: 1, density: 1 };
   private furPreview = false;
   private whiskers: THREE.LineSegments | null = null;
   private whiskerMat = new THREE.LineBasicMaterial({ color: 0xf2efe8, transparent: true, opacity: 0.38 });
@@ -187,6 +189,7 @@ export class Cat {
   /** 색/무늬만 갱신 (메시 재생성 없음) */
   updateCoat() {
     this.coatName = applyCoat(this.material, this.genome, this.age, CANON_HEAD_C, this.proportions.scale, CANON_PAWS);
+    this.applyFurDensity();
     const cc = coatColors(this.genome);
     this.noseMat.color.set(cc.nose);
     const kitten = new THREE.Color('#6f93bd'); // 새끼 고양이의 푸른 눈
@@ -374,13 +377,13 @@ export class Cat {
   private buildFur(geo: THREE.BufferGeometry, mesh: THREE.SkinnedMesh, preview: boolean) {
     this.furGroup.clear();
     this.group.add(this.furGroup);
-    const MAX = 20;
+    const MAX = 32;
     while (this.shellMats.length < MAX) {
       this.shellMats.push(createCoatMaterial(this.material.userData.uniforms, 0));
     }
     this.furPreview = preview;
     // 털을 끄면 셸을 아예 만들지 않는다 (그리는 비용도 없다)
-    const n = preview || !this.furVisible ? 0 : Math.round(6 + 14 * this.genome.furLength);
+    const n = preview || !this.furVisible ? 0 : Math.min(MAX, Math.max(2, Math.round((6 + 14 * this.genome.furLength) * this.furQuality.layers)));
     for (let i = 1; i <= n; i++) {
       const mat = this.shellMats[i - 1];
       mat.userData.uniforms.uShell.value = i / n;
@@ -392,6 +395,23 @@ export class Cat {
       this.furGroup.add(shell);
     }
     this.furGroup.visible = this.furVisible;
+  }
+
+  private furFreq = 0;
+  /** 가닥 밀도: 털색을 다시 입힐 때 정해진 기본 빈도에 배율을 곱한다 */
+  private applyFurDensity() {
+    const u = this.material.userData.uniforms.uFurFreq;
+    this.furFreq = u.value; // applyCoat 가 막 정한 기본값
+    u.value = this.furFreq * this.furQuality.density;
+  }
+
+  /** 털 품질을 바꾼다. 겹 수가 바뀌면 털 셸을 다시 만든다 */
+  setFurQuality(layers: number, density: number) {
+    const rebuild = layers !== this.furQuality.layers;
+    this.furQuality.layers = layers;
+    this.furQuality.density = density;
+    this.material.userData.uniforms.uFurFreq.value = this.furFreq * density;
+    if (rebuild && this.mesh && this.furVisible && !this.furPreview) this.buildFur(this.mesh.geometry, this.mesh, false);
   }
 
   setFurVisible(v: boolean) {

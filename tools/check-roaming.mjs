@@ -55,6 +55,17 @@ try {
     run(() => roam.label === '하품하는 중');
     roam.needs.hunger = 0.9;
     run(() => roam.label === '밥 먹는 중');
+    // 목이 마르면 물그릇으로 가서 마시고, 다 마시면 다른 일을 한다
+    roam.needs.thirst = 0.9;
+    run(() => roam.label === '물 마시는 중');
+    run(() => roam.label !== '물 마시는 중');
+    assert.ok(roam.needs.thirst < 0.5, 'drank');
+    // 그릇을 받침대에 올리면 서서 먹는다 (다시 그릇 앞으로 간다)
+    roam.feed();
+    roam.setRaised(true);
+    roam.needs.hunger = 0.9;
+    run(() => roam.label === '밥 먹는 중');
+    roam.setRaised(false);
     // 자세가 바뀔 때 섞어도 본 값이 깨지지 않는다
     for (const [i, mode] of ['idle', 'sleep', 'walk', 'stretch', 'idle'].entries()) {
       for (let k = 0; k < 8; k++) {

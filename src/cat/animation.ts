@@ -10,7 +10,7 @@ import { tune } from './tune';
 export type AnimMode =
   | 'rest' | 'idle' | 'walk' | 'run' | 'sit' | 'loaf' | 'groom' | 'belly' | 'side' | 'stretch'
   | 'look' | 'stand' | 'crouch' | 'yawn' | 'meow' | 'arch' | 'sleep' | 'eat'
-  | 'curl' | 'scratch' | 'groinGroom' | 'hairball' | 'bat' | 'pounce';
+  | 'curl' | 'scratch' | 'groinGroom' | 'hairball' | 'bat' | 'pounce' | 'drink';
 
 /** 시선: target = 바라볼 곳(월드 좌표, 보통 카메라 위치), on = 어느 자세에서든 그쪽을 보게 한다 ('look'·'meow' 는 꺼져 있어도 본다) */
 export interface Gaze { target: THREE.Vector3; on: boolean }
@@ -145,30 +145,144 @@ function poseLoaf(cat: Cat) {
 }
 
 const eatingPoint = new THREE.Vector3();
-const eatingAngles = new WeakMap<Cat['rest'], number>();
-export const FOOD_HEIGHT = 0.034;
+const eatingAngles = new WeakMap<Cat['rest'], Map<string, number>>();
+export const FOOD_HEIGHT = 0.034; // 그릇 바닥에서 사료 윗면까지 (성체 단위 m)
+export const WATER_HEIGHT = 0.026; // 그릇 바닥에서 물 표면까지
+export const RAISED_HEIGHT = 0.08; // 받침대 높이
+/** 밥그릇·물그릇이 놓인 높이 (성체 단위 m). 0 = 바닥, RAISED_HEIGHT = 받침대 위 (서서 먹는다) */
+export const feeder = { height: 0 };
 
 export function eatingMouth(cat: Cat, point: THREE.Vector3) {
   const { scale, headScale, muzzle } = cat.proportions;
   return cat.bones.head.localToWorld(point.set(0, -0.033 + tune.muzzleY, 0.083 + muzzle + tune.muzzleZ).multiplyScalar(scale * headScale));
 }
 
-function poseEat(cat: Cat, t: number) {
-  poseLoaf(cat);
+/** 앞발을 몸 기준 옆으로 x(성체 단위 m) 벌려 바닥에 딛는다 (앞뒤 위치는 그대로) */
+function spreadFront(cat: Cat, x: number) {
+  const s = cat.proportions.scale;
+  const spot = new THREE.Vector3();
+  for (const sd of ['.L', '.R']) {
+    cat.group.updateMatrixWorld(true);
+    cat.group.worldToLocal(cat.bones['frontPaw' + sd].getWorldPosition(spot));
+    spot.set((sd === '.L' ? 1 : -1) * x * s, PAW_H * s, spot.z);
+    stepPaw(cat, sd, cat.group.localToWorld(spot));
+  }
+}
+
+/** 서서 몸 앞쪽만 낮춘다: 뒷다리는 서 있는 그대로, 앞다리는 팔꿈치를 e 만큼 굽히고 골반을 숙여 앞발이 바닥에 닿게 한다 */
+function stoop(cat: Cat, e: number) {
+  const b = cat.bones;
+  const s = cat.proportions.scale;
+  const apply = (th: number) => {
+    b.hips.position.copy(cat.rest.hips);
+    b.hips.rotation.x = th;
+    foldHind(cat, th, 0, 0, 0);
+    b.hips.position.y += PAW_H * s - worldY(cat, 'hindPaw.L');
+    for (const sd of ['.L', '.R']) {
+      b['scapula' + sd].rotation.x = -th * 0.5;
+      b['upperArm' + sd].rotation.x = -th * 0.5 + 0.55 * e;
+      b['forearm' + sd].rotation.x = -0.9 * e;
+    }
+    return worldY(cat, 'frontPaw.L') - PAW_H * s;
+  };
+  apply(bisect(apply, -0.2, 0.9));
+  plantFront(cat);
+  b.tail1.rotation.x = 0.45;
+  b.tail2.rotation.x = 0.15;
+}
+const stoops = new WeakMap<Cat['rest'], Map<string, number>>();
+/** 받침대 위 그릇에 입이 닿는 데 필요한 만큼만 앞다리를 굽힌다 */
+function stoopAmount(cat: Cat, drink: boolean) {
+  const s = cat.proportions.scale;
+  let cache = stoops.get(cat.rest);
+  if (!cache) stoops.set(cat.rest, (cache = new Map()));
+  const key = `${drink}|${feeder.height}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const surface = (feeder.height + (drink ? WATER_HEIGHT : FOOD_HEIGHT)) * s;
+  const { neck1, neck2, head } = cat.bones;
+  let pick = 1.6;
+  for (let e = 0; e <= 1.6; e += 0.1) {
+    cat.resetPose();
+    stoop(cat, e);
+    const n1 = neck1.rotation.x, n2 = neck2.rotation.x, h = head.rotation.x;
+    let low = Infinity;
+    for (let a = 0; a <= 1.4; a += 0.05) {
+      const n = Math.min(a, 0.6);
+      neck1.rotation.x = n1 + n;
+      neck2.rotation.x = n2 + n * 0.6;
+      head.rotation.x = h + n * 0.25 + Math.max(0, a - 0.6);
+      low = Math.min(low, eatingMouth(cat, eatingPoint).y - cat.group.position.y);
+    }
+    if (low <= surface) {
+      pick = e;
+      break;
+    }
+  }
+  cat.resetPose();
+  cache.set(key, pick);
+  return pick;
+}
+
+/**
+ * 밥 먹기·물 마시기.
+ * 그릇이 바닥에 있으면 뒷다리를 깊게 접고 낮게 웅크려, 앞발은 그릇 양옆을 딛고 고개를 그릇에 넣는다
+ * (목이 짧아 앞발 바로 앞까지만 입이 닿으므로, 그릇이 앞발 사이에 들어오도록 앞발을 옆으로 벌린다).
+ * 받침대 위에 있으면 네 발로 선 채 고개만 숙인다. 물은 혀로 빠르게 핥는다
+ */
+function poseEat(cat: Cat, t: number, drink = false) {
+  const s = cat.proportions.scale;
+  const raised = feeder.height > 0.03;
+  if (raised) {
+    // 서서 먹기: 뒷다리는 선 채로 두고, 앞다리를 굽혀 가슴을 낮춘다 (굽히는 정도는 아래에서 입이 닿을 만큼 찾는다)
+    stoop(cat, stoopAmount(cat, drink));
+    spreadFront(cat, 0.055); // 받침대 기둥이 앞발 사이로 들어온다
+  } else {
+    poseReady(cat, 1, 2.2);
+    spreadFront(cat, 0.075); // 앞발을 그릇 양옆 바닥에 딛는다
+    cat.bones.tail1.rotation.x = 0.7; // 꼬리는 바닥을 따라 뒤로
+    cat.bones.tail2.rotation.x = 0.2;
+    cat.bones.tail4.rotation.x = 0;
+  }
+  const surface = (feeder.height + (drink ? WATER_HEIGHT : FOOD_HEIGHT)) * s;
   const { neck1, neck2, head, jaw } = cat.bones;
   const neck = neck1.rotation.x, throat = neck2.rotation.x, skull = head.rotation.x;
   const bend = (angle: number) => {
-    neck1.rotation.x = neck + angle;
-    neck2.rotation.x = throat + angle * 0.4;
-    head.rotation.x = skull + angle * 0.6;
-    return eatingMouth(cat, eatingPoint).y - cat.group.position.y - FOOD_HEIGHT * cat.proportions.scale;
+    // 먼저 목을 숙이고(0.6 까지), 그다음은 머리만 숙여 입을 그릇 바닥으로 (목을 더 숙이면 머리가 가슴 밑으로 말려 들어간다)
+    const n = Math.min(angle, 0.6);
+    neck1.rotation.x = neck + n;
+    neck2.rotation.x = throat + n * 0.6;
+    head.rotation.x = skull + n * 0.25 + Math.max(0, angle - 0.6);
+    return eatingMouth(cat, eatingPoint).y - cat.group.position.y - surface;
   };
-  let angle = eatingAngles.get(cat.rest);
+  let cache = eatingAngles.get(cat.rest);
+  if (!cache) eatingAngles.set(cat.rest, (cache = new Map()));
+  const key = `${raised}|${surface.toFixed(4)}`;
+  let angle = cache.get(key);
   if (angle === undefined) {
-    angle = bisect(bend, 0, 0.55);
-    eatingAngles.set(cat.rest, angle);
+    // 입이 사료(물) 높이에 처음 닿는 각도. 끝내 못 닿는 체형은 입이 가장 낮아지는 각도 (더 숙이면 머리가 가슴 밑으로 말린다)
+    let low = Infinity;
+    angle = 0;
+    for (let a = -0.6; a <= 1.4; a += 0.02) {
+      const above = bend(a);
+      if (above <= 0) {
+        angle = a;
+        break;
+      }
+      if (above < low) [low, angle] = [above, a];
+    }
+    cache.set(key, angle);
   }
   bend(angle);
+  if (drink) {
+    // 혀로 물을 떠 올린다: 1초에 4번쯤 혀를 내밀었다 넣고, 그때마다 턱이 조금 벌어지고 머리가 살짝 들린다
+    const lap = Math.max(0, Math.sin(t * 25));
+    head.rotation.x -= 0.035 * lap;
+    jaw.rotation.x = 0.06 + 0.06 * lap;
+    cat.setTongue(0.25 + 0.55 * lap);
+    face.blink = 0.35;
+    return;
+  }
   const bite = 0.5 + 0.5 * Math.sin(t * 17);
   head.rotation.x += 0.03 * bite;
   jaw.rotation.x = 0.08 * bite;
@@ -255,13 +369,11 @@ function poseBelly(cat: Cat, wig: number) {
   b.hips.rotation.z = 2.8; // 완전히 뒤집지 않고 한쪽으로 살짝 기운다
   b.hips.rotation.y = 0.12 * wig;
   // 몸을 배 쪽으로 살짝 말아 머리와 엉덩이가 들린다
-  b.spine1.rotation.x = 0.07;
-  b.spine2.rotation.x = 0.08;
-  b.spine3.rotation.x = 0.08;
-  b.chest.rotation.x = 0.08;
+  b.spine1.rotation.x = 0.04;
+  b.spine2.rotation.x = 0.04;
+  b.spine3.rotation.x = 0.03;
+  b.chest.rotation.x = 0.02;
   b.spine2.rotation.y = 0.1 + 0.06 * wig;
-  b.neck1.rotation.x = 0.2;
-  b.neck2.rotation.x = 0.2;
   b.head.rotation.x = 0.25;
   b.neck1.rotation.z = -0.35;
   b.head.rotation.z = -0.5; // 얼굴을 옆으로 돌려 본다
@@ -280,7 +392,22 @@ function poseBelly(cat: Cat, wig: number) {
     b['hindPaw' + sd].rotation.x = 0.5;
   }
   layTail(cat, 0, [-0.45, -0.25, -0.05, 0.05], 0.3);
-  settle(cat, [['hips', 0.058], ['spine1', 0.06], ['spine2', 0.062], ['spine3', 0.062], ['chest', 0.06], ['neck2', 0.045], ['head', 0.05 * P.headScale], ...tailPts(0.014)]);
+  // 등뼈는 등 쪽 살갗 가까이 지나므로 등을 대고 누울 때는 반지름이 작다 (배 쪽 기준 반지름을 쓰면 몸이 4cm 떠 있었다)
+  settle(cat, [['hips', 0.02], ['spine1', 0.017], ['spine2', 0.017], ['spine3', 0.018], ['chest', 0.022]]); // 꼬리는 빼고 몸통으로 내려앉힌다 (처진 꼬리가 몸을 받쳐 떠 있었다). 꼬리는 clampTail 이 바닥 위로 올린다
+  // 머리는 뒤통수·귀 끝이 바닥에 닿을 만큼 젖힌다 (목을 많이 젖힐수록 머리가 내려간다)
+  const s = P.scale;
+  const headLow = (a: number) => {
+    b.neck1.rotation.x = -0.45 + a;
+    b.neck2.rotation.x = -0.15 + a * 0.5;
+    return Math.min(worldY(cat, 'head') - 0.042 * P.headScale * s, worldY(cat, 'ear.L') - 0.008 * s, worldY(cat, 'ear.R') - 0.008 * s);
+  };
+  let lo = 0, hi = 0.9;
+  for (let n = 0; n < 14; n++) {
+    const m = (lo + hi) / 2;
+    if (headLow(m) < 0) lo = m;
+    else hi = m;
+  }
+  headLow(hi);
 }
 
 /** 옆으로 누운 자세: 오른쪽 옆구리를 바닥에 대고 다리를 옆으로 뻗는다 */
@@ -348,42 +475,221 @@ function poseCurl(cat: Cat) {
   b.neck2.rotation.x = 0.38;
   b.head.rotation.x = 0.28;
   settle(cat, [['hips', 0.05], ['spine2', 0.057], ['chest', 0.048], ['head', 0.042 * cat.proportions.headScale]]);
+  // 앞발은 턱 밑으로 모으고 뒷발은 배 앞에 둔다. 관절 각도만 쓰면 몸을 만 만큼 앞발이 뒤로 돌아가 뒷발과 한데 엉킨다.
+  // 몸 기준 방향(배 쪽 = +x): 위팔은 배 옆을 따라 뒤로, 아래팔은 턱 쪽으로 접는다. 손목 꺾임은 그대로 둔다
+  for (const [sd, dy] of [['.L', -0.1], ['.R', 0.05]] as const) {
+    aim(cat, 'upperArm' + sd, 'forearm' + sd, 0.8, dy, -0.6);
+    aim(cat, 'forearm' + sd, 'carpus' + sd, 0.05, dy * 0.5, 1);
+  }
   wrapTail(cat, 1, 0.42, 0.49);
 }
 
+type Knob = [THREE.Euler, 'x' | 'y' | 'z', number, number];
+/** 좌표 하강: 각 관절 각도를 조금씩 움직여 err 가 줄어드는 쪽으로 간다 (범위 안에서) */
+function descend(cat: Cat, knobs: Knob[], err: () => number, step0 = 0.25) {
+  const measure = () => {
+    cat.group.updateMatrixWorld(true);
+    return err();
+  };
+  let best = measure();
+  for (let step = step0; step > 0.003; step *= 0.6) {
+    for (const [r, ax, lo, hi] of knobs) {
+      for (const d of [step, -step]) {
+        const old = r[ax];
+        r[ax] = Math.min(hi, Math.max(lo, old + d));
+        const e = measure();
+        if (e < best) best = e;
+        else r[ax] = old;
+      }
+    }
+  }
+  return best;
+}
+
+const plantP = new THREE.Vector3();
+/** 앞발을 지금 자리 바로 아래 바닥에 디딘다 (몸을 기울인 뒤 발이 뜨거나 파묻히지 않게) */
+function plantFront(cat: Cat, sides: string[] = ['.L', '.R']) {
+  const floorY = cat.group.position.y + PAW_H * cat.proportions.scale;
+  for (const sd of sides) {
+    cat.group.updateMatrixWorld(true);
+    cat.bones['frontPaw' + sd].getWorldPosition(plantP);
+    plantP.y = floorY;
+    stepPaw(cat, sd, plantP.clone());
+  }
+}
+
+/**
+ * 앞발을 spot(월드)에 딛는다. 팔은 두 마디 IK 로 맞추고, 손목(발허리)은 거의 수직으로, 발가락은 앞으로 눕혀 발바닥이 바닥에 붙게 한다.
+ * (IK 만 쓰면 발이 팔뚝 기울기를 따라 꺾여 발바닥이 앞을 본다)
+ */
+function stepPaw(cat: Cat, sd: string, spot: THREE.Vector3) {
+  const b = cat.bones;
+  for (let i = 0; i < 3; i++) {
+    cat.group.updateMatrixWorld(true);
+    solvePaw(b['upperArm' + sd], b['forearm' + sd], b['frontPaw' + sd], spot);
+    aim(cat, 'carpus' + sd, 'frontPaw' + sd, 0, -1, 0.2);
+    aim(cat, 'frontPaw' + sd, null, 0, -0.08, 1);
+  }
+}
+
+/**
+ * 뒷머리 긁기: 앉아서 왼쪽 엉덩이에 무게를 싣고, 오른 뒷발을 들어 오른 귀 뒤를 긁는다.
+ * 고개는 발 쪽으로 숙이고 기울여 귀를 발에 갖다 댄다. stroke = 0..1 발을 위아래로 빠르게 긁는 움직임
+ */
 function poseScratch(cat: Cat, stroke: number) {
   poseSit(cat);
   const b = cat.bones;
-  const s = cat.proportions.scale * cat.proportions.headScale;
-  b.neck1.rotation.x += 0.48;
-  b.neck2.rotation.z = -0.2;
-  b.head.rotation.x += 0.4;
-  b.head.rotation.y = 0.32;
-  b['scapula.R'].rotation.x -= 0.35;
-  b['upperArm.R'].rotation.set(-1.15, 0, 0.45);
-  b['forearm.R'].rotation.x = -1.65;
-  b['carpus.R'].rotation.x = 0.8;
-  const target = b.head.localToWorld(reachT.set(-0.047, 0.032 + 0.012 * stroke, 0.018 - 0.008 * stroke).multiplyScalar(s));
-  solvePaw(b['upperArm.R'], b['forearm.R'], b['frontPaw.R'], target);
-  b['frontPaw.R'].rotation.x -= 0.15 + 0.35 * stroke;
+  const P = cat.proportions;
+  const s = P.scale;
+  const k = s * P.headScale;
+  // 엉덩이는 왼쪽에 무게를 싣고(오른 엉덩이가 들려 다리가 자유롭다), 윗몸은 오른쪽(긁는 쪽)으로 휘어 귀를 발 쪽으로 낮춘다
+  b.hips.rotation.z = -0.1;
+  b.spine3.rotation.z = -0.12;
+  b.chest.rotation.z = -0.12;
+  // 몸을 더 세워 가슴·머리를 골반 위로 끌어온다 (귀가 뒷발에 가까워진다). 앞발은 아래에서 다시 딛는다
+  b.hips.rotation.x -= 0.22;
+  // 앉기에서 옆으로 퍼뜨린 엉덩이를 조금 되돌린다 (늘린 골반 밑에서는 다리가 짧아진다)
+  b.hips.scale.set(1.12, 1.06, 1);
+  b.chest.scale.x = 1 / (1.12 * 1.1 * 0.8);
+  b.chest.scale.y = 1 / 1.06;
+  // 고개: 아래로, 오른쪽으로 숙이고 오른 귀가 아래로 가게 기울인다
+  b.neck1.rotation.x += 0.25;
+  b.neck2.rotation.x += 0.15;
+  b.neck1.rotation.z = -0.18;
+  b.neck2.rotation.z = -0.22;
+  b.head.rotation.z = -0.45;
+  b.head.rotation.y = -0.25;
+  b.neck1.rotation.y = -0.35;
+  b.neck2.rotation.y = -0.35;
+  // 오른 뒷다리는 지그재그로 접는다: 넓적다리는 앞·위·바깥으로 들어 무릎이 가슴 옆에 오고, 정강이는 뒤·위로 올라가
+  // 발꿈치(hock)가 목 뒤에 오며, 발허리는 다시 앞·위로 꺾여 발가락이 귀 뒤를 긁는다. (정강이~발을 일자로 펴면 막대처럼 보인다)
+  aim(cat, 'thigh.R', 'shin.R', -0.45, 0.3, 1);
+  aim(cat, 'shin.R', 'hock.R', -0.15, 1, -0.55);
+  aim(cat, 'hock.R', 'hindPaw.R', -0.05, 0.6, 0.8);
+  aim(cat, 'hindPaw.R', null, 0, 0.25, 1);
+  // 발이 닿을 곳: 오른 귀 밑동의 바깥·뒤쪽 (귀 본 기준, 몸 방향으로 잰다). 긁을 때 위아래로 오간다
+  const off = new THREE.Vector3(-0.014, -0.02 + 0.014 * stroke, -0.016 - 0.006 * stroke).multiplyScalar(k);
+  const earP = new THREE.Vector3(), root = new THREE.Vector3(), footP = new THREE.Vector3();
+  cat.group.updateMatrixWorld(true);
+  b['thigh.R'].getWorldPosition(root);
+  const reach = b['hindPaw.R'].getWorldPosition(footP).distanceTo(root); // 지그재그로 접은 다리의 길이
+  const target = () => reachT.copy(off).applyQuaternion(cat.group.quaternion).add(b['ear.R'].getWorldPosition(earP));
+  // 1) 고개·윗몸: 귀가 접은 다리가 닿는 거리 근처에 오도록 숙이고 돌린다
+  const bend0 = [b.spine3, b.chest, b.neck1, b.neck2, b.head].map((bone) => [bone.rotation, bone.rotation.clone()] as const);
+  const err = () => {
+    const over = Math.abs(target().distanceTo(root) - reach) - 0.1 * reach;
+    let e = over > 0 ? over * over * 4 : 0;
+    let bend = 0;
+    for (const [r, r0] of bend0) bend += (r.x - r0.x) ** 2 + (r.y - r0.y) ** 2 + (r.z - r0.z) ** 2;
+    e += (0.004 * k) ** 2 * bend;
+    return e;
+  };
+  const nk1 = b.neck1.rotation.x, nk2 = b.neck2.rotation.x;
+  descend(cat, [
+    [b.neck1.rotation, 'x', nk1 - 0.2, nk1 + 0.6], [b.neck2.rotation, 'x', nk2 - 0.2, nk2 + 0.6],
+    [b.neck1.rotation, 'y', -0.7, 0.1], [b.neck2.rotation, 'y', -0.7, 0.1],
+    [b.spine3.rotation, 'x', 0, 0.3], [b.chest.rotation, 'x', 0, 0.3],
+    [b.spine3.rotation, 'z', -0.4, 0], [b.chest.rotation, 'z', -0.4, 0],
+    [b.head.rotation, 'z', -0.9, -0.1], [b.head.rotation, 'y', -0.7, 0.1],
+  ], err);
+  // 2) 다리: 접은 모양을 크게 벗어나지 않는 범위에서 관절을 움직여 발가락을 귀 뒤에 댄다
+  const leg: [THREE.Euler, 'x' | 'y' | 'z', number][] = [
+    [b['thigh.R'].rotation, 'x', 0.9], [b['thigh.R'].rotation, 'y', 0.6], [b['thigh.R'].rotation, 'z', 0.6],
+    [b['shin.R'].rotation, 'x', 0.8], [b['hock.R'].rotation, 'x', 0.8],
+  ];
+  const leg0 = leg.map(([r, ax]) => r[ax]);
+  descend(cat, leg.map(([r, ax, w], n) => [r, ax, leg0[n] - w, leg0[n] + w] as Knob), () => {
+    let dev = 0;
+    leg.forEach(([r, ax], n) => (dev += (r[ax] - leg0[n]) ** 2));
+    return b['hindPaw.R'].getWorldPosition(footP).distanceToSquared(target()) + (0.006 * k) ** 2 * dev;
+  });
+  // 발가락은 귀 쪽으로 오므린다
+  b['hindPaw.R'].rotation.x -= 0.3 + 0.3 * stroke;
+  // 남은 다리로 바닥을 딛는다
+  settle(cat, [['hips', 0.05], ['hindPaw.L', PAW_H]]);
+  plantFront(cat);
   face.blink = 0.55 + 0.25 * stroke;
+  face.earBack = 0.25;
 }
 
+/**
+ * 가랑이 그루밍 ("첼로 자세"): 오른 엉덩이로 기대앉아 몸을 뒤로 젖히고, 왼 뒷다리를 하늘로 쭉 뻗는다.
+ * 등을 둥글게 말아 고개를 배 아래쪽(가랑이)으로 숙여 핥는다. lick = 0..1
+ */
 function poseGroinGroom(cat: Cat, lick: number) {
   poseSit(cat);
   const b = cat.bones;
-  b.hips.rotation.z = -0.21;
-  b['thigh.L'].rotation.set(-1.8, 0, 0.52);
-  b['shin.L'].rotation.x = -0.55;
-  b['hock.L'].rotation.x = 0.35;
-  b['thigh.R'].rotation.z = -0.33;
-  for (const name of ['spine1', 'spine2', 'spine3', 'chest']) b[name].rotation.x += 0.27;
-  b.neck1.rotation.x += 0.75;
-  b.neck2.rotation.x += 0.8;
-  b.head.rotation.set(0.48 + 0.09 * lick, -0.2, 0.18);
-  b.jaw.rotation.x = 0.15 * lick;
-  cat.setTongue(lick);
-  settle(cat, [['hips', 0.057], ['hindPaw.R', PAW_H], ['frontPaw.L', PAW_H], ['frontPaw.R', PAW_H]]);
+  const P = cat.proportions;
+  const s = P.scale;
+  const k = s * P.headScale;
+  // 윗몸을 뒤로 젖혀 거의 세우고, 오른쪽 엉덩이로 기댄다
+  b.hips.rotation.x -= 0.5;
+  b.hips.rotation.z = 0.28;
+  b.hips.scale.set(1.15, 1.08, 1); // 앉기에서 옆으로 퍼진 엉덩이를 조금 되돌린다 (한쪽으로 기대앉는다)
+  b.chest.scale.x = 1 / (1.15 * 1.1 * 0.8);
+  b.chest.scale.y = 1 / 1.08;
+  // 등을 배 쪽으로 둥글게 만다 (C 자)
+  for (const name of ['spine1', 'spine2', 'spine3', 'chest']) b[name].rotation.x += 0.12;
+  // 왼 뒷다리는 하늘로 (옆·앞으로 살짝 벌려서)
+  aim(cat, 'thigh.L', 'shin.L', 0.8, 0.45, 0.4);
+  aim(cat, 'shin.L', 'hock.L', 0.4, 0.92, 0.05);
+  aim(cat, 'hock.L', 'hindPaw.L', 0.2, 1, -0.05);
+  aim(cat, 'hindPaw.L', null, 0.1, 1, -0.15);
+  // 오른 뒷다리는 바닥에 눕혀 앞으로 내놓는다
+  aim(cat, 'thigh.R', 'shin.R', -0.45, -0.25, 0.85);
+  aim(cat, 'shin.R', 'hock.R', -0.15, -0.35, -0.9);
+  aim(cat, 'hock.R', 'hindPaw.R', -0.2, -0.15, 0.95);
+  aim(cat, 'hindPaw.R', null, -0.2, -0.1, 1);
+  settle(cat, [['hips', 0.052], ['spine1', 0.055], ['thigh.R', 0.03], ['shin.R', 0.02], ['hindPaw.R', PAW_H], ...tailPts(0.014)]);
+  // 입이 닿을 곳: 들어 올린 다리 안쪽 가랑이. 목이 짧아서 등을 둥글게 말아 닿는다 (실제 고양이도 뒤통수만 보일 만큼 파묻는다).
+  // 머리가 몸속에 묻히지 않게 몸통 뼈와 거리를 둔다
+  cat.group.updateMatrixWorld(true);
+  const target = b['thigh.L'].getWorldPosition(new THREE.Vector3())
+    .add(new THREE.Vector3(-0.01, 0.03, 0.035).multiplyScalar(s).applyQuaternion(cat.group.quaternion));
+  // 입술 앞: 머리 관절에서 앞·아래 (머리 크기 비례). 머리 본의 회전만 쓴다 (크기는 쓰지 않는다)
+  const mouth = new THREE.Vector3(0, -0.017, 0.062).multiplyScalar(k);
+  const headP = new THREE.Vector3(), boneP = new THREE.Vector3();
+  const err = () => {
+    b.head.getWorldQuaternion(reachQ);
+    reachP.copy(mouth).applyQuaternion(reachQ).add(b.head.getWorldPosition(headP));
+    let e = reachP.distanceToSquared(target);
+    b.head.getWorldPosition(headP);
+    for (const name of ['spine1', 'spine2', 'spine3']) {
+      const gap = 0.05 * s - headP.distanceTo(b[name].getWorldPosition(boneP));
+      if (gap > 0) e += 2 * gap * gap;
+    }
+    return e;
+  };
+  // 범위는 지금 각도 기준 (앉기에서 목은 이미 뒤로 젖혀져 음수다)
+  const around = (r: THREE.Euler, lo: number, hi: number): Knob => [r, 'x', r.x + lo, r.x + hi];
+  const n1 = b.neck1.rotation, n2 = b.neck2.rotation, hd = b.head.rotation;
+  const knobs: Knob[] = [
+    around(b.spine1.rotation, 0, 0.4), around(b.spine2.rotation, 0, 0.5), around(b.spine3.rotation, 0, 0.6), around(b.chest.rotation, 0, 0.6),
+    around(n1, -0.1, 1.7), around(n2, -0.1, 1.7), around(hd, -0.4, 1.4),
+    [n2, 'y', -0.6, 0.6], [hd, 'y', -0.6, 0.6], [hd, 'z', -0.6, 0.6],
+  ];
+  // 목을 얼마나 숙일지 몇 가지로 먼저 대 보고 가장 가까운 데서 시작한다
+  const [a1, a2, a3] = [n1.x, n2.x, hd.x];
+  let first = Infinity, pick = [a1, a2, a3];
+  for (const d1 of [0, 0.5, 1, 1.5]) for (const d2 of [0, 0.5, 1, 1.5]) for (const d3 of [0, 0.6, 1.2]) {
+    [n1.x, n2.x, hd.x] = [a1 + d1, a2 + d2, a3 + d3];
+    cat.group.updateMatrixWorld(true);
+    const e = err();
+    if (e < first) [first, pick] = [e, [n1.x, n2.x, hd.x]];
+  }
+  [n1.x, n2.x, hd.x] = pick;
+  descend(cat, knobs, err);
+  b.head.rotation.x += 0.08 * lick; // 핥을 때 고개를 까딱인다
+  b.jaw.rotation.x = 0.12 + 0.1 * lick;
+  cat.setTongue(0.4 + 0.6 * lick);
+  // 앞발은 엉덩이 앞쪽 바닥을 짚어 몸을 받친다
+  const floorY = cat.group.position.y + PAW_H * s;
+  const hipsP = b.hips.getWorldPosition(new THREE.Vector3());
+  for (const [sd, x] of [['.L', 0.045], ['.R', -0.035]] as const) {
+    const spot = new THREE.Vector3(x * s, 0, 0.11 * s).applyQuaternion(cat.group.quaternion).add(hipsP).setY(floorY);
+    stepPaw(cat, sd, spot);
+  }
+  face.blink = 0.5;
 }
 
 function poseHairball(cat: Cat, heave: number) {
@@ -400,17 +706,119 @@ function poseHairball(cat: Cat, heave: number) {
   face.blink = 0.86 * heave;
 }
 
-function posePlay(cat: Cat, mode: 'bat' | 'pounce', phase: number) {
-  poseCrouch(cat, 0);
-  const strike = pulse(phase, 0.13, 0.46, 0.57, 0.9);
+/** 놀이 준비 자세: 뒷다리는 반쯤 접고 앞다리는 거의 펴서 가슴을 들고 있는다 (사냥 자세처럼 가슴이 바닥에 닿지 않게). low = 0..1 더 웅크림 */
+function poseReady(cat: Cat, low: number, elbow = 0) {
   const b = cat.bones;
-  for (const side of mode === 'bat' ? ['.R'] : ['.L', '.R']) {
-    b['upperArm' + side].rotation.x -= 1.32 * strike;
-    b['forearm' + side].rotation.x -= 0.24 * strike;
-    b['carpus' + side].rotation.x += 0.45 * strike;
+  const s = cat.proportions.scale;
+  const thighW = -0.7 - 0.25 * low, shinW = 0.55 + 0.25 * low, hockW = -0.55 - 0.2 * low;
+  const apply = (th: number) => {
+    b.hips.position.copy(cat.rest.hips);
+    b.hips.rotation.x = th;
+    b.spine2.rotation.x = 0.03;
+    b.spine3.rotation.x = -0.03;
+    foldHind(cat, th, thighW, shinW, hockW, 0.12);
+    b.hips.position.y += PAW_H * s - worldY(cat, 'hindPaw.L');
+    // 앞다리: 조금만 굽혀 거의 수직으로 버틴다
+    for (const sd of ['.L', '.R']) {
+      b['scapula' + sd].rotation.x = -th * 0.6;
+      b['upperArm' + sd].rotation.x = -th * 0.4 + 0.25 + 0.15 * low + 0.4 * elbow;
+      b['forearm' + sd].rotation.x = -0.45 - 0.25 * low - 0.7 * elbow;
+      b['carpus' + sd].rotation.x = 0.2;
+    }
+    return worldY(cat, 'frontPaw.L') - PAW_H * s;
+  };
+  apply(bisect(apply, -0.6, 0.6));
+  b.neck1.rotation.x = 0.15;
+  b.neck2.rotation.x = 0.05;
+  // 꼬리는 뒤로 낮게, 끝만 살짝 든다
+  b.tail1.rotation.x = 0.45;
+  b.tail2.rotation.x = 0.15;
+  b.tail4.rotation.x = -0.15;
+}
+
+const playP = new THREE.Vector3(), playA = new THREE.Vector3(), playB = new THREE.Vector3();
+const blendQ = new THREE.Quaternion();
+/** aim 한 자세와 지금 자세를 w 만큼 섞는다 (부모부터 차례로 부른다) */
+function aimBlend(cat: Cat, bone: string, child: string | null, x: number, y: number, z: number, w: number) {
+  if (w <= 0) return;
+  const q = cat.bones[bone].quaternion;
+  blendQ.copy(q);
+  aim(cat, bone, child, x, y, z);
+  q.copy(blendQ.slerp(q, w));
+}
+/** 몸 기준 좌표(몸 앞 = +z, 크기 비례)를 월드 좌표로 */
+const bodyPoint = (cat: Cat, out: THREE.Vector3, x: number, y: number, z: number) =>
+  cat.group.localToWorld(out.set(x, y, z).multiplyScalar(cat.proportions.scale));
+/** 몸 앞 바닥(실타래가 놓이는 곳) */
+const YARN_AHEAD = 0.21;
+
+/**
+ * 실타래 놀이. phase = 0..1 (한 번 치기 또는 한 번 덮치기)
+ * bat: 오른 앞발을 들어 올렸다가(0~0.3) 앞·아래로 휘둘러 실타래를 치고(~0.48) 옆으로 쓸고 돌아온다.
+ * pounce: 웅크렸다가(0~0.15) 몸을 쭉 펴고 앞발을 뻗어 날아가(~0.75) 앞발부터 내려앉는다. 몸의 위치는 roaming 이 옮긴다.
+ */
+function posePlay(cat: Cat, mode: 'bat' | 'pounce', phase: number) {
+  const b = cat.bones;
+  bodyPoint(cat, playA, 0, 0.03, YARN_AHEAD); // 실타래
+  if (mode === 'bat') {
+    const strike = pulse(phase, 0.25, 0.46, 0.55, 0.85);
+    poseReady(cat, 0.35);
+    // 치는 순간 무게를 앞으로 싣고 어깨를 낮춘다
+    b.hips.rotation.x += 0.05 * strike;
+    b.chest.rotation.x += 0.08 * strike;
+    cat.group.updateMatrixWorld(true);
+    // 발이 지나는 길: 딛은 자리 → 들어 올림 → 실타래 → 옆으로 쓸기 → 딛은 자리
+    const paw = b['frontPaw.R'];
+    const planted = paw.getWorldPosition(playB).clone();
+    const keys: [number, THREE.Vector3][] = [
+      [0, planted],
+      [0.3, bodyPoint(cat, new THREE.Vector3(), -0.05, 0.14, 0.17)],
+      [0.48, bodyPoint(cat, new THREE.Vector3(), -0.02, 0.035, YARN_AHEAD - 0.015)],
+      [0.6, bodyPoint(cat, new THREE.Vector3(), 0.025, 0.03, YARN_AHEAD - 0.03)],
+      [0.9, planted],
+      [1, planted],
+    ];
+    let i = 0;
+    while (i < keys.length - 2 && phase > keys[i + 1][0]) i++;
+    const [t0, p0] = keys[i], [t1, p1] = keys[i + 1];
+    playP.lerpVectors(p0, p1, smooth01((phase - t0) / (t1 - t0)));
+    for (let n = 0; n < 2; n++) {
+      cat.group.updateMatrixWorld(true);
+      solvePaw(b['upperArm.R'], b['forearm.R'], paw, playP);
+    }
+    // 발바닥은 아래(실타래 쪽)를 향하고, 들어 올릴 때는 손목을 꺾는다
+    const lift = pulse(phase, 0.05, 0.28, 0.32, 0.45);
+    b['carpus.R'].rotation.x = 0.2 + 0.7 * lift;
+    paw.rotation.x = 0.3 * lift;
+    gazeAt(cat, playA, 1);
+    face.earBack = 0.12 * strike;
+  } else {
+    // 0~0.15 웅크림 → 0.2~0.7 쭉 뻗고 날아감 → 0.75~1 내려앉음
+    const gather = pulse(phase, 0, 0.12, 0.16, 0.26);
+    const reach = pulse(phase, 0.14, 0.3, 0.68, 0.92);
+    poseReady(cat, 0.4 + 0.6 * gather);
+    b.hips.position.y -= 0.012 * cat.proportions.scale * gather;
+    // 몸을 쭉 편다: 앞다리는 앞으로 뻗고, 뒷다리는 뒤로 차 낸다
+    for (const sd of ['.L', '.R']) {
+      b['upperArm' + sd].rotation.x -= 1.15 * reach;
+      b['forearm' + sd].rotation.x += 0.4 * reach;
+      b['carpus' + sd].rotation.x -= 0.15 * reach;
+      b['frontPaw' + sd].rotation.x += 0.4 * reach; // 발톱을 세우듯 발끝을 아래로
+    }
+    // 뒷다리: 접혀 있던 무릎·발목을 펴서 뒤로 길게 끈다 (월드 방향으로 겨눈 자세와 섞는다)
+    for (const sd of ['.L', '.R']) {
+      aimBlend(cat, 'thigh' + sd, 'shin' + sd, 0, -0.45, -1, reach);
+      aimBlend(cat, 'shin' + sd, 'hock' + sd, 0, -0.3, -1, reach);
+      aimBlend(cat, 'hock' + sd, 'hindPaw' + sd, 0, -0.15, -1, reach);
+      aimBlend(cat, 'hindPaw' + sd, null, 0, -0.6, -1, reach);
+    }
+    b.hips.rotation.x -= 0.12 * reach; // 등이 곧게 펴진다
+    b.spine2.rotation.x -= 0.04 * reach;
+    b.tail1.rotation.x -= 0.35 * reach; // 꼬리는 뒤로 수평
+    b.tail2.rotation.x -= 0.1 * reach;
+    gazeAt(cat, playA, 1);
+    face.earBack = 0.2 * reach;
   }
-  b.head.rotation.x -= 0.2 * strike;
-  b.tail1.rotation.x += 0.3 * strike;
 }
 
 /** 기지개: 앞발을 앞으로 쭉 뻗고 가슴을 낮추며 엉덩이를 든다 */
@@ -463,23 +871,23 @@ function poseStand(cat: Cat, sway: number) {
   b.chest.rotation.x = curve * 0.5;
   const chestW = th + curve * 3.5;
   foldHind(cat, th, -1.1, 0.35, -1.15, 0.16);
-  for (const sd of ['.L', '.R']) {
-    const k = sd === '.L' ? 1 : 0.86; // 좌우를 조금 다르게
-    // 위팔은 가슴을 따라 내리고, 아래팔은 앞으로 내밀고, 손목은 힘을 빼 늘어뜨린다
-    b['scapula' + sd].rotation.x = -chestW * 0.4;
-    b['upperArm' + sd].rotation.x = -chestW * 0.6 + 0.25;
-    b['upperArm' + sd].rotation.z = (sd === '.L' ? -1 : 1) * 0.06;
-    b['forearm' + sd].rotation.x = -1.35 * k - 0.04 * sway;
-    b['carpus' + sd].rotation.x = 1.25 * k;
-    b['frontPaw' + sd].rotation.x = 0.35;
-  }
+  for (const sd of ['.L', '.R']) b['scapula' + sd].rotation.x = -chestW * 0.4;
   b.neck1.rotation.x = -chestW * 0.35 - 0.02;
   b.neck2.rotation.x = -chestW * 0.3 - 0.05;
   b.head.rotation.x = -chestW * 0.35 + 0.12;
   b.hips.position.y += PAW_H * s - worldY(cat, 'hindPaw.L');
+  // 앞다리는 몸 기준 방향으로 잡는다 (가슴이 거의 서 있어 관절 각도로 적으면 아래팔이 가슴 속으로 들어간다):
+  // 위팔은 아래·조금 앞으로, 아래팔은 가슴에서 떨어져 앞으로 내밀고, 손목은 힘을 빼 아래로 늘어뜨린다
+  for (const sd of ['.L', '.R']) {
+    const sg = sd === '.L' ? 1 : -1;
+    const k = sd === '.L' ? 1 : 0.86;
+    aim(cat, 'upperArm' + sd, 'forearm' + sd, sg * 0.05, -1, 0.45);
+    aim(cat, 'forearm' + sd, 'carpus' + sd, -sg * 0.08, 0.25 * k + 0.03 * sway, 1);
+    aim(cat, 'carpus' + sd, 'frontPaw' + sd, 0, -1, 0.35 * k);
+    aim(cat, 'frontPaw' + sd, null, 0, -1, -0.15);
+  }
   wrapTail(cat, 1, 0.25, 0.12); // 꼬리는 뒤로 길게 깔아 균형을 잡는다
 }
-
 /** 사냥 자세: 몸을 바닥 가까이 낮추고 머리를 앞으로 뺀다. wig = 덮치기 직전 엉덩이 흔들기 (-1..1) */
 function poseCrouch(cat: Cat, wig: number) {
   const b = cat.bones;
@@ -809,7 +1217,15 @@ function plantWalkPaws(cat: Cat, G: Gait, fit: GaitFit, cycle: number) {
     cat.group.localToWorld(targetFoot).lerp(foot, 1 - blend);
     const clearance = 0.025 * P.scale * Math.sin(Math.PI * swing);
     targetFoot.y = Math.max(targetFoot.y, floorY + clearance);
-    solvePaw(upper, lower, paw, targetFoot);
+    if (front) {
+      // 디딘 앞발은 발허리(손목~발)를 거의 세운다 (팔뚝을 따라 눕히면 손목이 뒤로 꺾여 보인다). 발 위치가 바뀌므로 몇 번 되풀이한다
+      const goal = targetFoot.clone();
+      for (let n = 0; n < 3; n++) {
+        cat.group.updateMatrixWorld(true);
+        solvePaw(upper, lower, paw, goal);
+        aimBlend(cat, 'carpus' + side, name, 0, -1, 0.3, blend);
+      }
+    } else solvePaw(upper, lower, paw, targetFoot);
     paw.parent!.getWorldQuaternion(parentRotation);
     paw.quaternion.copy(parentRotation.invert().multiply(pawRotation));
   }
@@ -900,7 +1316,7 @@ function clampTail(cat: Cat) {
 }
 
 // 시선을 돌리지 않는 자세 (제 할 일이 있거나 눈을 감고 있다)
-const NO_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['groom', 'yawn', 'sleep', 'run', 'arch', 'crouch', 'eat', 'curl', 'scratch', 'groinGroom', 'hairball', 'bat', 'pounce']);
+const NO_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['groom', 'yawn', 'sleep', 'run', 'arch', 'crouch', 'eat', 'curl', 'scratch', 'groinGroom', 'hairball', 'bat', 'pounce', 'drink']);
 const ALWAYS_GAZE: ReadonlySet<AnimMode> = new Set<AnimMode>(['look', 'meow']);
 
 /**
@@ -1018,9 +1434,7 @@ function animatePose(cat: Cat, mode: AnimMode, t: number, speed: number, overlay
     const x = (t % 4.2) / 4.2;
     poseCrouch(cat, mv * pulse(x, 0.5, 0.58, 0.86, 0.95) * Math.sin(t * 15));
   }
-  if (mode === 'eat') {
-    poseEat(cat, t);
-  }
+  if (mode === 'eat' || mode === 'drink') poseEat(cat, t, mode === 'drink');
   // 정지 촬영(overlay 없음)에서는 가장 크게 벌린 순간을 보여 준다
   if (mode === 'yawn') poseYawn(cat, overlay ? pulse((t % 6.5) / 6.5, 0.3, 0.5, 0.68, 0.82) : 1);
   if (mode === 'meow') poseMeow(cat, overlay ? pulse((t % 3.4) / 3.4, 0.55, 0.63, 0.8, 0.9) : 1);
